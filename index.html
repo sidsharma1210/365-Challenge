@@ -8,6 +8,7 @@
   <title>365 Days, My Savings Challenge</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E💚%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/styles.css">
+  <script src="js/vendor/qrcode.js"></script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -22,6 +23,7 @@
       <nav>
         <a href="#dashboard" data-nav="dashboard"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-long">Dashboard</span><span class="nav-short">Home</span></a>
         <a href="#pending" data-nav="pending"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-long">Pending Days</span><span class="nav-short">Pending</span><span class="badge" id="nav-pending">365</span></a>
+        <a href="#payments" data-nav="payments"><span class="nav-icon" aria-hidden="true">₹</span><span class="nav-long">Payment History</span><span class="nav-short">Payments</span></a>
         <a href="#completed" data-nav="completed"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-long">Completed Deposits</span><span class="nav-short">Completed</span><span class="badge" id="nav-completed">0</span></a>
         <a href="#stats" data-nav="stats"><span class="nav-icon" aria-hidden="true">◔</span><span class="nav-long">Statistics</span><span class="nav-short">Stats</span></a>
         <a href="#settings" data-nav="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-long">Settings</span><span class="nav-short">Settings</span></a>
@@ -119,6 +121,68 @@
           <p class="muted" id="pending-shown"></p>
           <div class="tile-grid" id="pending-grid"></div>
           <p class="empty" id="pending-empty" hidden></p>
+        </section>
+
+        <!-- PAYMENTS (manual UPI) -->
+        <section id="view-payments" class="view" aria-labelledby="h-payments" hidden>
+          <header class="view-head">
+            <h1 id="h-payments">Payment History</h1>
+            <p class="muted" id="payments-count"></p>
+          </header>
+
+          <div class="banner warn">
+            <div>
+              <strong>Manual UPI mode</strong>
+              <p>UPI payments are not reported to this app automatically. A day is completed only after you match the payment to a line in your bank statement.</p>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <select id="payments-filter" aria-label="Filter payments by status">
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="matched">Verified (bank statement)</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Day</th>
+                  <th scope="col">Amount</th>
+                  <th scope="col">Reference</th>
+                  <th scope="col" class="hide-sm">Gateway</th>
+                  <th scope="col" class="hide-sm">Method</th>
+                  <th scope="col">Created</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="payments-body"></tbody>
+            </table>
+          </div>
+          <p class="empty" id="payments-empty" hidden></p>
+
+          <div class="card settings-card reconcile">
+            <h2>Reconcile with bank statement</h2>
+            <p class="muted small">Download your account statement as CSV from your bank. Only credits that match a pending payment are suggested. Nothing changes until you confirm each match.</p>
+            <label>Bank statement (CSV)
+              <input type="file" id="statement-file" accept=".csv,text/csv">
+            </label>
+            <p class="muted small" id="statement-status" aria-live="polite"></p>
+            <div id="map-card" hidden>
+              <div class="stat-grid two">
+                <label>Date column <select id="map-date"></select></label>
+                <label>Narration column <select id="map-desc"></select></label>
+                <label>Credit amount column <select id="map-credit"></select></label>
+              </div>
+              <div class="button-row"><button class="btn" id="map-apply" type="button">Find matches</button></div>
+            </div>
+            <ul class="match-list" id="match-list"></ul>
+          </div>
         </section>
 
         <!-- COMPLETED -->
@@ -234,6 +298,28 @@
             <div class="import-status" id="import-status" hidden></div>
           </div>
 
+          <div class="card settings-card">
+            <h2>Payment settings (manual UPI)</h2>
+            <form id="upi-form" class="settings-card">
+              <label>Receiving UPI ID
+                <input type="text" id="upi-vpa" autocomplete="off" placeholder="yourname@bank">
+              </label>
+              <label>Account holder name
+                <input type="text" id="upi-name" autocomplete="name" maxlength="60">
+              </label>
+              <label>Preferred UPI experience
+                <select id="upi-experience">
+                  <option value="auto">Automatic (UPI app on phones, QR on desktop)</option>
+                  <option value="app">UPI app link</option>
+                  <option value="qr">QR code</option>
+                </select>
+              </label>
+              <p class="error" id="upi-error" role="alert"></p>
+              <div class="button-row"><button class="btn" type="submit">Save payment settings</button></div>
+            </form>
+            <p class="muted small">Stored only in this browser. This mode uses no payment gateway and no secret keys.</p>
+          </div>
+
           <div class="card settings-card danger-zone">
             <h2>Reset challenge</h2>
             <p class="muted">Deletes all deposits on this device. Export a backup first if you want to keep them.</p>
@@ -261,6 +347,7 @@
       <p class="error" id="deposit-error" role="alert"></p>
       <div class="dialog-actions">
         <button class="btn ghost" id="deposit-reroll" type="button" hidden>Pick another</button>
+        <button class="btn ghost" id="deposit-upi" type="button">Pay by UPI</button>
         <button class="btn ghost" id="deposit-cancel" type="button">Cancel</button>
         <button class="btn" type="submit">Mark as deposited</button>
       </div>
@@ -277,6 +364,11 @@
         <button class="btn" id="confirm-ok" value="confirm" type="submit">Confirm</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- UPI payment dialog (content rendered by js/payments.js) -->
+  <dialog id="payment-dialog" aria-labelledby="payment-title">
+    <div id="payment-body" class="dialog-body"></div>
   </dialog>
 
   <!-- Deposit details dialog -->

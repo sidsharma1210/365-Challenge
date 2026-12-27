@@ -119,7 +119,9 @@ export function validateImport(data) {
     const timestamp = typeof r.timestamp === 'string' ? r.timestamp : new Date().toISOString();
     seen.add(r.day);
     total += r.day;
-    records.push({ day: r.day, date: r.date, timestamp, note });
+    const source = typeof r.source === 'string' ? r.source : 'manual';
+    const reference = typeof r.reference === 'string' ? r.reference : undefined;
+    records.push({ day: r.day, date: r.date, timestamp, note, source, ...(reference ? { reference } : {}) });
   });
 
   if (total > TOTAL_GOAL) {

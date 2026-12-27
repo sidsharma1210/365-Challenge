@@ -4,10 +4,12 @@ import {
   randomPendingDay, validateImport, formatINR, toCsv, buildReportHtml, escapeHtml,
 } from './logic.js';
 import * as store from './storage.js';
+import { validatePayments } from './upi.js';
+import * as pay from './payments.js';
 
 const LAST_BACKUP_KEY = 'lastBackupAt';
 const THEME_KEY = 'theme';
-const VIEWS = ['dashboard', 'pending', 'completed', 'stats', 'settings'];
+const VIEWS = ['dashboard', 'pending', 'payments', 'completed', 'stats', 'settings'];
 const BACKUP_REMINDER_DAYS = 14;
 const RING_RADIUS = 52;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
@@ -98,7 +100,7 @@ function route() {
     if (link.dataset.nav === current) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $('#mobile-title').textContent = { dashboard: 'Dashboard', pending: 'Pending Days', completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings' }[current];
+  $('#mobile-title').textContent = { dashboard: 'Dashboard', pending: 'Pending Days', payments: 'Payment History', completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings' }[current];
   window.scrollTo({ top: 0 });
 }
 
@@ -110,7 +112,11 @@ async function loadFromDb() {
   state.undoneLog = undone.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
 }
 
-async function completeDay({ day, date, note = '' }) {
+/**
+ * Completes a day. Manual deposits pass no commit. UPI matches pass commit, so the deposit,
+ * the payment status and the used bank line are written together or not at all.
+ */
+async function completeDay({ day, date, note = '', source = 'manual', reference = null, commit = null }) {
   if (!isValidDay(day)) throw new Error('That day number is not valid.');
   if (state.records.has(day)) throw new Error(`Day ${day} is already completed.`);
   if (!isValidDateString(date)) throw new Error('Please enter a valid date.');
@@ -120,13 +126,15 @@ async function completeDay({ day, date, note = '' }) {
   const total = [...state.records.values()].reduce((s, r) => s + r.day, 0);
   if (total + day > TOTAL_GOAL) throw new Error('This would exceed the savings goal.');
 
-  const record = { day, date, timestamp: new Date().toISOString(), note: cleanNote };
+  const record = { day, date, timestamp: new Date().toISOString(), note: cleanNote, source, ...(reference ? { reference } : {}) };
   // Reserve the day synchronously so two rapid clicks cannot both complete it.
   state.records.set(day, record);
   try {
-    await store.putDeposit(record);
+    if (commit) await store.commitMatch({ deposit: record, payment: commit.payment, bankLine: commit.bankLine });
+    else await store.putDeposit(record);
   } catch (err) {
     state.records.delete(day);
+    if (commit) throw err;
     throw new Error('Could not save. Check that browser storage is available.');
   }
 }
@@ -166,6 +174,7 @@ function exportJson() {
     exportedAt: new Date().toISOString(),
     deposits: sortedRecords(),
     undoneLog: state.undoneLog.map(({ id, ...rest }) => rest),
+    ...pay.paymentsForBackup(),
   };
   downloadFile(`365-days-backup-${todayString()}.json`, JSON.stringify(payload, null, 2), 'application/json');
   localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString());
@@ -214,8 +223,14 @@ async function handleImport(file) {
   const undone = Array.isArray(data.undoneLog)
     ? data.undoneLog.filter((e) => e && isValidDay(e.day)).map(({ id, ...rest }) => rest)
     : [];
-  await store.replaceAll(result.records, undone);
+  const payments = validatePayments(data.payments);
+  if (!payments.ok) return showImportErrors(payments.errors);
+  const bankLines = Array.isArray(data.bankLines)
+    ? data.bankLines.filter((b) => b && typeof b.fingerprint === 'string')
+    : [];
+  await store.replaceAll(result.records, undone, payments.payments, bankLines);
   await loadFromDb();
+  await pay.reloadPayments();
   refresh();
   toast('Backup imported');
 }
@@ -489,6 +504,7 @@ function refresh() {
   renderCompleted();
   renderStats();
   renderSettings();
+  pay.renderPayments();
 }
 
 function openDetails(day) {
@@ -543,6 +559,13 @@ function bindEvents() {
 
   // Stats
   $('#stats-year').addEventListener('change', renderStats);
+
+  // Payments (UI listeners are bound by payments.js in initPayments)
+  $('#deposit-upi').addEventListener('click', () => {
+    const day = pendingDay;
+    $('#deposit-dialog').close();
+    pay.openPaymentDialog(day);
+  });
 
   // Deposit dialog
   $('#deposit-form').addEventListener('submit', async (e) => {
@@ -600,6 +623,7 @@ function bindEvents() {
     await store.replaceAll([], []);
     state.records = new Map();
     state.undoneLog = [];
+    await pay.reloadPayments();
     $('#reset-dialog').close();
     refresh();
     toast('Challenge reset. Start fresh!', 'info');
@@ -616,6 +640,7 @@ async function init() {
     console.error(err);
     toast('Could not open local storage. Progress may not be saved.', 'error');
   }
+  await pay.initPayments({ completeDay, refresh, toast, confirmAction });
   route();
   refresh();
 }

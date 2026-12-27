@@ -14,6 +14,20 @@ A personal savings tracker for a 365-day challenge. Savings day N is worth ₹N,
 - **Local-first:** data is stored in IndexedDB in your browser. Nothing is sent to a server.
 - **Polished UI:** light and dark themes, responsive layout (sidebar on desktop, bottom navigation on mobile), keyboard and screen-reader support, and reduced-motion support.
 
+## Manual UPI payments (local mode)
+
+Pick a pending day, then choose **Pay by UPI**. The app shows the amount, your receiving UPI ID, and a unique reference such as `365D200K7Q2MX`. On a phone it opens your UPI app with those details filled in. On a desktop it shows a QR code for the same payment.
+
+**Important limit:** UPI payments are not reported to this app. A UPI payment reaches your bank, and no third party is told about it, so the app cannot confirm it on its own. A day is completed only when you reconcile it:
+
+1. Download your bank statement as CSV.
+2. Open **Payment History**, choose the file, and check the column mapping.
+3. Review each suggestion and click **Confirm match**. Only confirmed matches count.
+
+Confirmed days are labelled "Verified (bank statement)". Automatic verification needs a payment gateway merchant account with signed webhooks. That is a separate phase and needs a backend.
+
+Duplicate protection: a bank line can be used for only one deposit, and re-importing the same statement will not count it again. Pending and failed payments never count toward savings.
+
 ## Run locally
 
 No build step is needed. ES modules require a local server, so opening `index.html` directly will not work.
@@ -33,7 +47,7 @@ Requires Node.js 18 or later.
 npm test
 ```
 
-The tests cover the savings rules, the out-of-order acceptance scenario, undo, random selection, import validation, CSV safety, and currency formatting.
+The tests cover the savings rules, the out-of-order acceptance scenario, undo, random selection, import validation, CSV safety, currency formatting, and the manual UPI rules (references, UPI links, statement parsing, match suggestions, and backup validation).
 
 ## Deploy to GitHub Pages
 
@@ -62,9 +76,13 @@ Deposits live only in the browser you use. Clearing site data, using a private w
 index.html          App shell and dialogs
 css/styles.css      Theme variables, layout, components, responsive rules
 js/logic.js         Pure rules: totals, validation, CSV, report (unit tested)
-js/storage.js       IndexedDB persistence
+js/upi.js           Pure UPI rules: references, links, statement parsing, matching (unit tested)
+js/storage.js       IndexedDB persistence (version 2: adds payments and bank lines)
+js/payments.js      Payment dialog, payment history, reconciliation, UPI settings UI
 js/app.js           UI rendering and event handling
-tests/logic.test.js Node test suite
+js/vendor/qrcode.js Vendored QR generator (MIT), so payment data never leaves the browser
+tests/logic.test.js Savings rules test suite
+tests/upi.test.js   Manual UPI test suite
 .github/workflows/  CI tests and GitHub Pages deployment
 ```
 
