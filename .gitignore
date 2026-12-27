@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Logs
+npm-debug.log*
+*.log
+
+# Personal backups: never commit real savings data
+*.backup.json
+365-days-backup-*.json
+365-days-deposits-*.csv
+365-days-savings-report.html
