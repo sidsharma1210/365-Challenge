@@ -1,0 +1,3606 @@
+diff --git a/README.md b/README.md
+index b7f26ba..21b673d 100644
+--- a/README.md
++++ b/README.md
+@@ -14,6 +14,20 @@ A personal savings tracker for a 365-day challenge. Savings day N is worth ₹N,
+ - **Local-first:** data is stored in IndexedDB in your browser. Nothing is sent to a server.
+ - **Polished UI:** light and dark themes, responsive layout (sidebar on desktop, bottom navigation on mobile), keyboard and screen-reader support, and reduced-motion support.
+ 
++## Manual UPI payments (local mode)
++
++Pick a pending day, then choose **Pay by UPI**. The app shows the amount, your receiving UPI ID, and a unique reference such as `365D200K7Q2MX`. On a phone it opens your UPI app with those details filled in. On a desktop it shows a QR code for the same payment.
++
++**Important limit:** UPI payments are not reported to this app. A UPI payment reaches your bank, and no third party is told about it, so the app cannot confirm it on its own. A day is completed only when you reconcile it:
++
++1. Download your bank statement as CSV.
++2. Open **Payment History**, choose the file, and check the column mapping.
++3. Review each suggestion and click **Confirm match**. Only confirmed matches count.
++
++Confirmed days are labelled "Verified (bank statement)". Automatic verification needs a payment gateway merchant account with signed webhooks. That is a separate phase and needs a backend.
++
++Duplicate protection: a bank line can be used for only one deposit, and re-importing the same statement will not count it again. Pending and failed payments never count toward savings.
++
+ ## Run locally
+ 
+ No build step is needed. ES modules require a local server, so opening `index.html` directly will not work.
+@@ -33,7 +47,7 @@ Requires Node.js 18 or later.
+ npm test
+ ```
+ 
+-The tests cover the savings rules, the out-of-order acceptance scenario, undo, random selection, import validation, CSV safety, and currency formatting.
++The tests cover the savings rules, the out-of-order acceptance scenario, undo, random selection, import validation, CSV safety, currency formatting, and the manual UPI rules (references, UPI links, statement parsing, match suggestions, and backup validation).
+ 
+ ## Deploy to GitHub Pages
+ 
+@@ -62,9 +76,13 @@ Deposits live only in the browser you use. Clearing site data, using a private w
+ index.html          App shell and dialogs
+ css/styles.css      Theme variables, layout, components, responsive rules
+ js/logic.js         Pure rules: totals, validation, CSV, report (unit tested)
+-js/storage.js       IndexedDB persistence
++js/upi.js           Pure UPI rules: references, links, statement parsing, matching (unit tested)
++js/storage.js       IndexedDB persistence (version 2: adds payments and bank lines)
++js/payments.js      Payment dialog, payment history, reconciliation, UPI settings UI
+ js/app.js           UI rendering and event handling
+-tests/logic.test.js Node test suite
++js/vendor/qrcode.js Vendored QR generator (MIT), so payment data never leaves the browser
++tests/logic.test.js Savings rules test suite
++tests/upi.test.js   Manual UPI test suite
+ .github/workflows/  CI tests and GitHub Pages deployment
+ ```
+ 
+diff --git a/css/styles.css b/css/styles.css
+index c0fc178..9ff3ead 100644
+--- a/css/styles.css
++++ b/css/styles.css
+@@ -336,3 +336,19 @@ dialog::backdrop { background: rgba(5, 15, 12, .5); backdrop-filter: blur(2px);
+ @media (prefers-reduced-motion: reduce) {
+   *, *::before, *::after { animation: none !important; transition: none !important; }
+ }
++
++/* ---------- manual UPI payments ---------- */
++
++.match-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; }
++.match-item {
++  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
++  padding: 12px 14px; border-radius: 12px; background: var(--surface-2);
++}
++.warn-text { color: var(--warn-text); background: var(--warn-bg); padding: 2px 6px; border-radius: 6px; display: inline-block; margin-top: 4px; }
++.qr-box {
++  width: fit-content; margin: 8px auto; padding: 12px; border-radius: 14px;
++  background: #ffffff; /* white in both themes so scanners get contrast */
++}
++.qr-box svg { display: block; width: 200px; height: 200px; }
++#payment-body code { font-size: .9rem; word-break: break-all; }
++.reconcile { margin-top: 18px; }
+diff --git a/index.html b/index.html
+index fdcb1cc..5082405 100644
+--- a/index.html
++++ b/index.html
+@@ -8,6 +8,7 @@
+   <title>365 Days, My Savings Challenge</title>
+   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E💚%3C/text%3E%3C/svg%3E">
+   <link rel="stylesheet" href="css/styles.css">
++  <script src="js/vendor/qrcode.js"></script>
+   <script type="module" src="js/app.js"></script>
+ </head>
+ <body>
+@@ -22,6 +23,7 @@
+       <nav>
+         <a href="#dashboard" data-nav="dashboard"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-long">Dashboard</span><span class="nav-short">Home</span></a>
+         <a href="#pending" data-nav="pending"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-long">Pending Days</span><span class="nav-short">Pending</span><span class="badge" id="nav-pending">365</span></a>
++        <a href="#payments" data-nav="payments"><span class="nav-icon" aria-hidden="true">₹</span><span class="nav-long">Payment History</span><span class="nav-short">Payments</span></a>
+         <a href="#completed" data-nav="completed"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-long">Completed Deposits</span><span class="nav-short">Completed</span><span class="badge" id="nav-completed">0</span></a>
+         <a href="#stats" data-nav="stats"><span class="nav-icon" aria-hidden="true">◔</span><span class="nav-long">Statistics</span><span class="nav-short">Stats</span></a>
+         <a href="#settings" data-nav="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-long">Settings</span><span class="nav-short">Settings</span></a>
+@@ -121,6 +123,68 @@
+           <p class="empty" id="pending-empty" hidden></p>
+         </section>
+ 
++        <!-- PAYMENTS (manual UPI) -->
++        <section id="view-payments" class="view" aria-labelledby="h-payments" hidden>
++          <header class="view-head">
++            <h1 id="h-payments">Payment History</h1>
++            <p class="muted" id="payments-count"></p>
++          </header>
++
++          <div class="banner warn">
++            <div>
++              <strong>Manual UPI mode</strong>
++              <p>UPI payments are not reported to this app automatically. A day is completed only after you match the payment to a line in your bank statement.</p>
++            </div>
++          </div>
++
++          <div class="toolbar">
++            <select id="payments-filter" aria-label="Filter payments by status">
++              <option value="all">All statuses</option>
++              <option value="pending">Pending</option>
++              <option value="matched">Verified (bank statement)</option>
++              <option value="failed">Failed</option>
++              <option value="cancelled">Cancelled</option>
++            </select>
++          </div>
++
++          <div class="table-wrap">
++            <table>
++              <thead>
++                <tr>
++                  <th scope="col">Day</th>
++                  <th scope="col">Amount</th>
++                  <th scope="col">Reference</th>
++                  <th scope="col" class="hide-sm">Gateway</th>
++                  <th scope="col" class="hide-sm">Method</th>
++                  <th scope="col">Created</th>
++                  <th scope="col">Status</th>
++                  <th scope="col"><span class="sr-only">Actions</span></th>
++                </tr>
++              </thead>
++              <tbody id="payments-body"></tbody>
++            </table>
++          </div>
++          <p class="empty" id="payments-empty" hidden></p>
++
++          <div class="card settings-card reconcile">
++            <h2>Reconcile with bank statement</h2>
++            <p class="muted small">Download your account statement as CSV from your bank. Only credits that match a pending payment are suggested. Nothing changes until you confirm each match.</p>
++            <label>Bank statement (CSV)
++              <input type="file" id="statement-file" accept=".csv,text/csv">
++            </label>
++            <p class="muted small" id="statement-status" aria-live="polite"></p>
++            <div id="map-card" hidden>
++              <div class="stat-grid two">
++                <label>Date column <select id="map-date"></select></label>
++                <label>Narration column <select id="map-desc"></select></label>
++                <label>Credit amount column <select id="map-credit"></select></label>
++              </div>
++              <div class="button-row"><button class="btn" id="map-apply" type="button">Find matches</button></div>
++            </div>
++            <ul class="match-list" id="match-list"></ul>
++          </div>
++        </section>
++
+         <!-- COMPLETED -->
+         <section id="view-completed" class="view" aria-labelledby="h-completed" hidden>
+           <header class="view-head">
+@@ -234,6 +298,28 @@
+             <div class="import-status" id="import-status" hidden></div>
+           </div>
+ 
++          <div class="card settings-card">
++            <h2>Payment settings (manual UPI)</h2>
++            <form id="upi-form" class="settings-card">
++              <label>Receiving UPI ID
++                <input type="text" id="upi-vpa" autocomplete="off" placeholder="yourname@bank">
++              </label>
++              <label>Account holder name
++                <input type="text" id="upi-name" autocomplete="name" maxlength="60">
++              </label>
++              <label>Preferred UPI experience
++                <select id="upi-experience">
++                  <option value="auto">Automatic (UPI app on phones, QR on desktop)</option>
++                  <option value="app">UPI app link</option>
++                  <option value="qr">QR code</option>
++                </select>
++              </label>
++              <p class="error" id="upi-error" role="alert"></p>
++              <div class="button-row"><button class="btn" type="submit">Save payment settings</button></div>
++            </form>
++            <p class="muted small">Stored only in this browser. This mode uses no payment gateway and no secret keys.</p>
++          </div>
++
+           <div class="card settings-card danger-zone">
+             <h2>Reset challenge</h2>
+             <p class="muted">Deletes all deposits on this device. Export a backup first if you want to keep them.</p>
+@@ -261,6 +347,7 @@
+       <p class="error" id="deposit-error" role="alert"></p>
+       <div class="dialog-actions">
+         <button class="btn ghost" id="deposit-reroll" type="button" hidden>Pick another</button>
++        <button class="btn ghost" id="deposit-upi" type="button">Pay by UPI</button>
+         <button class="btn ghost" id="deposit-cancel" type="button">Cancel</button>
+         <button class="btn" type="submit">Mark as deposited</button>
+       </div>
+@@ -279,6 +366,11 @@
+     </form>
+   </dialog>
+ 
++  <!-- UPI payment dialog (content rendered by js/payments.js) -->
++  <dialog id="payment-dialog" aria-labelledby="payment-title">
++    <div id="payment-body" class="dialog-body"></div>
++  </dialog>
++
+   <!-- Deposit details dialog -->
+   <dialog id="detail-dialog" aria-labelledby="detail-title">
+     <div class="dialog-body">
+diff --git a/js/app.js b/js/app.js
+index 9963284..b726426 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -4,10 +4,12 @@ import {
+   randomPendingDay, validateImport, formatINR, toCsv, buildReportHtml, escapeHtml,
+ } from './logic.js';
+ import * as store from './storage.js';
++import { validatePayments } from './upi.js';
++import * as pay from './payments.js';
+ 
+ const LAST_BACKUP_KEY = 'lastBackupAt';
+ const THEME_KEY = 'theme';
+-const VIEWS = ['dashboard', 'pending', 'completed', 'stats', 'settings'];
++const VIEWS = ['dashboard', 'pending', 'payments', 'completed', 'stats', 'settings'];
+ const BACKUP_REMINDER_DAYS = 14;
+ const RING_RADIUS = 52;
+ const RING_CIRC = 2 * Math.PI * RING_RADIUS;
+@@ -98,7 +100,7 @@ function route() {
+     if (link.dataset.nav === current) link.setAttribute('aria-current', 'page');
+     else link.removeAttribute('aria-current');
+   }
+-  $('#mobile-title').textContent = { dashboard: 'Dashboard', pending: 'Pending Days', completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings' }[current];
++  $('#mobile-title').textContent = { dashboard: 'Dashboard', pending: 'Pending Days', payments: 'Payment History', completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings' }[current];
+   window.scrollTo({ top: 0 });
+ }
+ 
+@@ -110,7 +112,11 @@ async function loadFromDb() {
+   state.undoneLog = undone.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+ }
+ 
+-async function completeDay({ day, date, note = '' }) {
++/**
++ * Completes a day. Manual deposits pass no commit. UPI matches pass commit, so the deposit,
++ * the payment status and the used bank line are written together or not at all.
++ */
++async function completeDay({ day, date, note = '', source = 'manual', reference = null, commit = null }) {
+   if (!isValidDay(day)) throw new Error('That day number is not valid.');
+   if (state.records.has(day)) throw new Error(`Day ${day} is already completed.`);
+   if (!isValidDateString(date)) throw new Error('Please enter a valid date.');
+@@ -120,13 +126,15 @@ async function completeDay({ day, date, note = '' }) {
+   const total = [...state.records.values()].reduce((s, r) => s + r.day, 0);
+   if (total + day > TOTAL_GOAL) throw new Error('This would exceed the savings goal.');
+ 
+-  const record = { day, date, timestamp: new Date().toISOString(), note: cleanNote };
++  const record = { day, date, timestamp: new Date().toISOString(), note: cleanNote, source, ...(reference ? { reference } : {}) };
+   // Reserve the day synchronously so two rapid clicks cannot both complete it.
+   state.records.set(day, record);
+   try {
+-    await store.putDeposit(record);
++    if (commit) await store.commitMatch({ deposit: record, payment: commit.payment, bankLine: commit.bankLine });
++    else await store.putDeposit(record);
+   } catch (err) {
+     state.records.delete(day);
++    if (commit) throw err;
+     throw new Error('Could not save. Check that browser storage is available.');
+   }
+ }
+@@ -166,6 +174,7 @@ function exportJson() {
+     exportedAt: new Date().toISOString(),
+     deposits: sortedRecords(),
+     undoneLog: state.undoneLog.map(({ id, ...rest }) => rest),
++    ...pay.paymentsForBackup(),
+   };
+   downloadFile(`365-days-backup-${todayString()}.json`, JSON.stringify(payload, null, 2), 'application/json');
+   localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString());
+@@ -214,8 +223,14 @@ async function handleImport(file) {
+   const undone = Array.isArray(data.undoneLog)
+     ? data.undoneLog.filter((e) => e && isValidDay(e.day)).map(({ id, ...rest }) => rest)
+     : [];
+-  await store.replaceAll(result.records, undone);
++  const payments = validatePayments(data.payments);
++  if (!payments.ok) return showImportErrors(payments.errors);
++  const bankLines = Array.isArray(data.bankLines)
++    ? data.bankLines.filter((b) => b && typeof b.fingerprint === 'string')
++    : [];
++  await store.replaceAll(result.records, undone, payments.payments, bankLines);
+   await loadFromDb();
++  await pay.reloadPayments();
+   refresh();
+   toast('Backup imported');
+ }
+@@ -489,6 +504,7 @@ function refresh() {
+   renderCompleted();
+   renderStats();
+   renderSettings();
++  pay.renderPayments();
+ }
+ 
+ function openDetails(day) {
+@@ -544,6 +560,13 @@ function bindEvents() {
+   // Stats
+   $('#stats-year').addEventListener('change', renderStats);
+ 
++  // Payments (UI listeners are bound by payments.js in initPayments)
++  $('#deposit-upi').addEventListener('click', () => {
++    const day = pendingDay;
++    $('#deposit-dialog').close();
++    pay.openPaymentDialog(day);
++  });
++
+   // Deposit dialog
+   $('#deposit-form').addEventListener('submit', async (e) => {
+     e.preventDefault();
+@@ -600,6 +623,7 @@ function bindEvents() {
+     await store.replaceAll([], []);
+     state.records = new Map();
+     state.undoneLog = [];
++    await pay.reloadPayments();
+     $('#reset-dialog').close();
+     refresh();
+     toast('Challenge reset. Start fresh!', 'info');
+@@ -616,6 +640,7 @@ async function init() {
+     console.error(err);
+     toast('Could not open local storage. Progress may not be saved.', 'error');
+   }
++  await pay.initPayments({ completeDay, refresh, toast, confirmAction });
+   route();
+   refresh();
+ }
+diff --git a/js/logic.js b/js/logic.js
+index ba52b29..a00e2a3 100644
+--- a/js/logic.js
++++ b/js/logic.js
+@@ -119,7 +119,9 @@ export function validateImport(data) {
+     const timestamp = typeof r.timestamp === 'string' ? r.timestamp : new Date().toISOString();
+     seen.add(r.day);
+     total += r.day;
+-    records.push({ day: r.day, date: r.date, timestamp, note });
++    const source = typeof r.source === 'string' ? r.source : 'manual';
++    const reference = typeof r.reference === 'string' ? r.reference : undefined;
++    records.push({ day: r.day, date: r.date, timestamp, note, source, ...(reference ? { reference } : {}) });
+   });
+ 
+   if (total > TOTAL_GOAL) {
+diff --git a/js/payments.js b/js/payments.js
+new file mode 100644
+index 0000000..dcbf59f
+--- /dev/null
++++ b/js/payments.js
+@@ -0,0 +1,434 @@
++import { formatINR, escapeHtml, todayString } from './logic.js';
++import {
++  isValidUpiId, makePaymentRef, buildUpiLink, parseCsv, detectColumns,
++  parseStatement, suggestMatches,
++} from './upi.js';
++import * as store from './storage.js';
++
++const UPI_SETTINGS_KEY = 'upiSettings';
++const METHOD_LABEL = 'UPI (manual reconciliation)';
++const GATEWAY_LABEL = 'None: confirmed by bank statement';
++const STATUS_LABEL = {
++  pending: 'Pending',
++  matched: 'Verified (bank statement)',
++  failed: 'Failed',
++  cancelled: 'Cancelled',
++};
++
++const state = {
++  payments: [],
++  bankLines: [],
++  filter: 'all',
++  statement: null,     // { rows, headers }
++  suggestions: [],
++};
++
++let hooks = null;
++const $ = (sel) => document.querySelector(sel);
++
++/* ---------- setup ---------- */
++
++export async function initPayments(h) {
++  hooks = h;
++  await loadPayments();
++  renderUpiSettings(); // fill once; refresh() must not overwrite what the user is typing
++  bindPaymentEvents();
++}
++
++export async function loadPayments() {
++  const [payments, bankLines] = await Promise.all([store.getAllPayments(), store.getAllBankLines()]);
++  state.payments = payments.sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
++  state.bankLines = bankLines;
++}
++
++/** Used by backup export and import. */
++export function paymentsForBackup() {
++  return {
++    payments: state.payments.map((p) => ({ ...p })),
++    bankLines: state.bankLines.map((b) => ({ ...b })),
++  };
++}
++
++/* ---------- settings ---------- */
++
++export function getUpiSettings() {
++  try {
++    const saved = JSON.parse(localStorage.getItem(UPI_SETTINGS_KEY) || '{}');
++    return { vpa: '', name: '', experience: 'auto', ...saved };
++  } catch {
++    return { vpa: '', name: '', experience: 'auto' };
++  }
++}
++
++function isMobileDevice() {
++  return window.matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
++}
++
++function resolvedExperience(settings) {
++  if (settings.experience === 'app' || settings.experience === 'qr') return settings.experience;
++  return isMobileDevice() ? 'app' : 'qr';
++}
++
++function renderUpiSettings() {
++  const s = getUpiSettings();
++  $('#upi-vpa').value = s.vpa;
++  $('#upi-name').value = s.name;
++  $('#upi-experience').value = s.experience;
++}
++
++function saveUpiSettings(e) {
++  e.preventDefault();
++  const vpa = $('#upi-vpa').value.trim();
++  const name = $('#upi-name').value.trim();
++  const experience = $('#upi-experience').value;
++  const error = $('#upi-error');
++  if (!isValidUpiId(vpa)) {
++    error.textContent = 'Enter a valid UPI ID, for example yourname@bank.';
++    return;
++  }
++  if (name.length < 2 || name.length > 60) {
++    error.textContent = 'Enter the account holder name as it appears on your bank account.';
++    return;
++  }
++  error.textContent = '';
++  localStorage.setItem(UPI_SETTINGS_KEY, JSON.stringify({ vpa, name, experience }));
++  hooks.toast('Payment settings saved');
++}
++
++/* ---------- payment records ---------- */
++
++function pendingPaymentForDay(day) {
++  return state.payments.find((p) => p.day === day && p.status === 'pending') || null;
++}
++
++/** Reuses an open payment for the day, so repeated clicks never create duplicates. */
++async function createOrReusePayment(day) {
++  const existing = pendingPaymentForDay(day);
++  if (existing) return existing;
++
++  const s = getUpiSettings();
++  if (!isValidUpiId(s.vpa)) throw new Error('Add your receiving UPI ID in Settings first.');
++
++  let ref;
++  do {
++    ref = makePaymentRef(day);
++  } while (state.payments.some((p) => p.ref === ref));
++
++  const now = new Date().toISOString();
++  const payment = {
++    ref,
++    day,
++    amount: day,
++    status: 'pending',
++    createdAt: now,
++    createdDate: todayString(),
++    updatedAt: now,
++    method: METHOD_LABEL,
++    gateway: GATEWAY_LABEL,
++    payeeVpa: s.vpa,
++    payeeName: s.name,
++  };
++  await store.putPayment(payment);
++  state.payments.push(payment);
++  return payment;
++}
++
++async function setPaymentStatus(ref, status) {
++  const payment = state.payments.find((p) => p.ref === ref);
++  if (!payment || payment.status !== 'pending') return;
++  const updated = { ...payment, status, updatedAt: new Date().toISOString() };
++  await store.putPayment(updated);
++  Object.assign(payment, updated);
++  // Return to the calendar: close the dialog if it shows this payment. The day stays pending.
++  const dlg = $('#payment-dialog');
++  if (dlg.open && dlg.dataset.ref === ref) dlg.close();
++  renderPayments();
++  hooks.refresh();
++  hooks.toast(status === 'failed'
++    ? `Payment ${ref} marked failed. Day ${payment.day} is still pending.`
++    : `Payment ${ref} cancelled. Day ${payment.day} is still pending.`, 'info');
++}
++
++/* ---------- payment dialog ---------- */
++
++function qrSvg(text) {
++  // qrcode-generator is loaded as a classic script and exposes a global qrcode().
++  const qr = window.qrcode(0, 'M');
++  qr.addData(text);
++  qr.make();
++  return qr.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
++}
++
++function renderDialogFor(day, error = '') {
++  const dlg = $('#payment-dialog');
++  const payment = pendingPaymentForDay(day);
++  dlg.dataset.day = day;
++  dlg.dataset.ref = payment ? payment.ref : '';
++  const s = getUpiSettings();
++  const body = $('#payment-body');
++  const summary = `
++    <div class="deposit-summary">
++      <div><span class="label">Savings day</span><strong>Day ${day}</strong></div>
++      <div><span class="label">Amount</span><strong>${formatINR(day)}</strong></div>
++    </div>`;
++
++  if (!payment) {
++    const configured = isValidUpiId(s.vpa);
++    body.innerHTML = `
++      <h2 id="payment-title">Pay Day ${day} by UPI</h2>
++      ${summary}
++      <dl class="details">
++        <dt>Receiving name</dt><dd>${escapeHtml(s.name || 'Not set')}</dd>
++        <dt>Receiving UPI ID</dt><dd>${escapeHtml(s.vpa || 'Not set')}</dd>
++        <dt>Payment method</dt><dd>${METHOD_LABEL}</dd>
++      </dl>
++      <p class="muted small">This day is completed only after the payment appears in your bank statement and you confirm the match.</p>
++      ${configured ? '' : '<p class="error" role="alert">Add your receiving UPI ID in Settings first.</p>'}
++      <p class="error" role="alert">${escapeHtml(error)}</p>
++      <div class="dialog-actions">
++        <button class="btn ghost" type="button" data-close>Close</button>
++        <button class="btn" type="button" data-pay-now ${configured ? '' : 'disabled'}>Pay now</button>
++      </div>`;
++    return;
++  }
++
++  const link = buildUpiLink({
++    vpa: payment.payeeVpa,
++    name: payment.payeeName,
++    amount: payment.amount,
++    ref: payment.ref,
++    note: `Savings Day ${payment.day}`,
++  });
++  const experience = resolvedExperience(s);
++  const payArea = experience === 'app'
++    ? `<a class="btn" href="${escapeHtml(link)}">Open in UPI app</a>`
++    : `<div class="qr-box" role="img" aria-label="UPI QR code for ${formatINR(payment.amount)} to ${escapeHtml(payment.payeeVpa)}">${qrSvg(link)}</div>`;
++
++  body.innerHTML = `
++    <h2 id="payment-title">Pay Day ${payment.day}</h2>
++    ${summary}
++    <dl class="details">
++      <dt>Pay to</dt><dd>${escapeHtml(payment.payeeName)} · ${escapeHtml(payment.payeeVpa)}</dd>
++      <dt>Reference</dt><dd><code>${escapeHtml(payment.ref)}</code></dd>
++    </dl>
++    ${payArea}
++    <p class="muted small">Enter exactly ${formatINR(payment.amount)} and keep the reference in the note. The day stays pending until the bank statement confirms it.</p>
++    <p class="error" role="alert">${escapeHtml(error)}</p>
++    <div class="dialog-actions">
++      <button class="btn ghost" type="button" data-copy="${escapeHtml(payment.ref)}">Copy reference</button>
++      <button class="btn ghost" type="button" data-failed="${escapeHtml(payment.ref)}">Mark failed</button>
++      <button class="btn ghost danger-text" type="button" data-cancel-payment="${escapeHtml(payment.ref)}">Cancel payment</button>
++      <button class="btn ghost" type="button" data-find>Find in bank statement</button>
++      <button class="btn" type="button" data-close>Close</button>
++    </div>`;
++}
++
++export function openPaymentDialog(day) {
++  const dlg = $('#payment-dialog');
++  renderDialogFor(day);
++  if (dlg.open) dlg.close();
++  dlg.showModal();
++}
++
++async function onPayNow(day) {
++  try {
++    await createOrReusePayment(day);
++    renderDialogFor(day);
++    renderPayments();
++    hooks.refresh();
++  } catch (err) {
++    renderDialogFor(day, err.message);
++  }
++}
++
++function bindPaymentEvents() {
++  const dlg = $('#payment-dialog');
++  dlg.addEventListener('click', async (e) => {
++    const t = e.target.closest('button, a');
++    if (!t) return;
++    const dayNo = Number(dlg.dataset.day);
++    if (t.hasAttribute('data-close')) dlg.close();
++    else if (t.hasAttribute('data-pay-now')) onPayNow(dayNo);
++    else if (t.hasAttribute('data-find')) { dlg.close(); location.hash = '#payments'; }
++    else if (t.dataset.copy !== undefined) copyRef(t.dataset.copy);
++    else if (t.dataset.failed !== undefined) setPaymentStatus(t.dataset.failed, 'failed');
++    else if (t.dataset.cancelPayment !== undefined) setPaymentStatus(t.dataset.cancelPayment, 'cancelled');
++  });
++
++  $('#payments-filter').addEventListener('change', (e) => { state.filter = e.target.value; renderPayments(); });
++  $('#payments-body').addEventListener('click', (e) => {
++    const show = e.target.closest('[data-show]');
++    const cancel = e.target.closest('[data-cancel]');
++    if (show) openPaymentDialog(Number(show.dataset.show));
++    if (cancel) setPaymentStatus(cancel.dataset.cancel, 'cancelled');
++  });
++
++  $('#upi-form').addEventListener('submit', saveUpiSettings);
++  $('#statement-file').addEventListener('change', onStatementFile);
++  $('#map-apply').addEventListener('click', applyMapping);
++  $('#match-list').addEventListener('click', (e) => {
++    const confirm = e.target.closest('[data-confirm]');
++    const dismiss = e.target.closest('[data-dismiss]');
++    if (confirm) confirmMatch(confirm.dataset.confirm);
++    if (dismiss) { state.suggestions = state.suggestions.filter((s) => s.payment.ref !== dismiss.dataset.dismiss); renderMatches(); }
++  });
++}
++
++async function copyRef(ref) {
++  try {
++    await navigator.clipboard.writeText(ref);
++    hooks.toast('Reference copied');
++  } catch {
++    hooks.toast('Could not copy. Select the reference and copy it manually.', 'error');
++  }
++}
++
++/* ---------- payment history ---------- */
++
++export function renderPayments() {
++  const filter = state.filter;
++  const rows = state.payments
++    .filter((p) => filter === 'all' || p.status === filter)
++    .sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
++  const pendingCount = state.payments.filter((p) => p.status === 'pending').length;
++
++  $('#payments-count').textContent = `${state.payments.length} payment${state.payments.length === 1 ? '' : 's'} · ${pendingCount} pending`;
++  $('#payments-body').innerHTML = rows.map((p) => `<tr>
++      <td>${p.day}</td>
++      <td>${formatINR(p.amount)}</td>
++      <td><code>${escapeHtml(p.ref)}</code></td>
++      <td>${escapeHtml(p.gateway)}</td>
++      <td>${escapeHtml(p.method)}</td>
++      <td>${escapeHtml(p.createdDate)}</td>
++      <td>${STATUS_LABEL[p.status] || escapeHtml(p.status)}</td>
++      <td class="row-actions">${p.status === 'pending'
++        ? `<button class="btn ghost small" type="button" data-show="${p.day}">Show</button>
++           <button class="btn ghost small danger-text" type="button" data-cancel="${escapeHtml(p.ref)}">Cancel</button>`
++        : ''}</td>
++    </tr>`).join('');
++  $('#payments-empty').hidden = rows.length > 0;
++  $('#payments-empty').textContent = state.payments.length === 0
++    ? 'No UPI payments yet. Choose a pending day and select "Pay by UPI".'
++    : 'No payments with this status.';
++}
++
++/* ---------- bank statement reconciliation ---------- */
++
++function fillSelect(select, headers, index) {
++  select.innerHTML = `<option value="">Choose column</option>${headers
++    .map((h, i) => `<option value="${i}" ${i === index ? 'selected' : ''}>${escapeHtml(h || `Column ${i + 1}`)}</option>`)
++    .join('')}`;
++}
++
++async function onStatementFile(e) {
++  const file = e.target.files[0];
++  e.target.value = '';
++  const status = $('#statement-status');
++  state.suggestions = [];
++  renderMatches();
++  if (!file) return;
++  if (!/\.csv$/i.test(file.name) && file.type !== 'text/csv') {
++    status.textContent = 'Please choose a CSV statement exported from your bank.';
++    return;
++  }
++  const rows = parseCsv(await file.text());
++  if (rows.length < 2) {
++    status.textContent = 'This file has no transaction rows.';
++    return;
++  }
++  state.statement = { rows, headers: rows[0] };
++  const guess = detectColumns(rows[0]);
++  fillSelect($('#map-date'), rows[0], guess.date);
++  fillSelect($('#map-desc'), rows[0], guess.description);
++  fillSelect($('#map-credit'), rows[0], guess.credit);
++  $('#map-card').hidden = false;
++  status.textContent = `Read ${rows.length - 1} rows. Check the column mapping, then find matches.`;
++}
++
++function applyMapping() {
++  const status = $('#statement-status');
++  if (!state.statement) return;
++  const raw = { date: $('#map-date').value, description: $('#map-desc').value, credit: $('#map-credit').value };
++  if (raw.date === '' || raw.description === '' || raw.credit === '') {
++    status.textContent = 'Choose the date, narration and credit columns.';
++    return;
++  }
++  const mapping = { date: Number(raw.date), description: Number(raw.description), credit: Number(raw.credit) };
++  const parsed = parseStatement(state.statement.rows, mapping);
++  const used = new Set(state.bankLines.map((b) => b.fingerprint));
++  const open = state.payments.filter((p) => p.status === 'pending');
++  state.suggestions = suggestMatches(open, parsed.credits, used);
++
++  const parts = [`${parsed.credits.length} credits read`, `${parsed.skipped} non-credit rows skipped`];
++  if (parsed.errors.length) parts.push(`${parsed.errors.length} rows with unreadable dates`);
++  status.textContent = `${parts.join(' · ')}. ${state.suggestions.length} possible match${state.suggestions.length === 1 ? '' : 'es'}.`;
++  renderMatches();
++}
++
++function renderMatches() {
++  const list = $('#match-list');
++  if (!state.suggestions.length) {
++    list.innerHTML = '';
++    return;
++  }
++  list.innerHTML = state.suggestions.map(({ payment, credit, strength }) => `
++    <li class="match-item">
++      <div>
++        <strong>Day ${payment.day} · ${formatINR(payment.amount)}</strong>
++        <div class="muted small">Bank: ${escapeHtml(credit.date)} · ${escapeHtml(credit.description.slice(0, 80))}</div>
++        <div class="small ${strength === 'strong' ? '' : 'warn-text'}">${strength === 'strong'
++          ? 'Reference found in the bank narration.'
++          : 'Amount and date match, but the reference is not in the narration. Check before confirming.'}</div>
++      </div>
++      <div class="row-actions">
++        <button class="btn ghost small" type="button" data-dismiss="${escapeHtml(payment.ref)}">Dismiss</button>
++        <button class="btn small" type="button" data-confirm="${escapeHtml(payment.ref)}">Confirm match</button>
++      </div>
++    </li>`).join('');
++}
++
++async function confirmMatch(ref) {
++  const item = state.suggestions.find((s) => s.payment.ref === ref);
++  if (!item) return;
++  const { payment, credit } = item;
++  const now = new Date().toISOString();
++  const updated = {
++    ...payment,
++    status: 'matched',
++    updatedAt: now,
++    matchedAt: now,
++    bankDate: credit.date,
++    bankDescription: credit.description.slice(0, 200),
++  };
++  const bankLine = { fingerprint: credit.fingerprint, usedBy: ref, date: credit.date, amount: credit.amount, matchedAt: now };
++  try {
++    await hooks.completeDay({
++      day: payment.day,
++      date: credit.date,
++      note: `Verified UPI payment ${ref}`,
++      source: 'upi-verified',
++      reference: ref,
++      commit: { payment: updated, bankLine },
++    });
++  } catch (err) {
++    hooks.toast(err.message, 'error');
++    return;
++  }
++  Object.assign(payment, updated);
++  state.bankLines.push(bankLine);
++  state.suggestions = state.suggestions.filter((s) => s.payment.ref !== ref && s.credit.fingerprint !== credit.fingerprint);
++  renderMatches();
++  renderPayments();
++  hooks.refresh();
++  hooks.toast(`Day ${payment.day} verified and added to your savings`);
++}
++
++/** Called after the app reloads data from storage (reset or backup import). */
++export async function reloadPayments() {
++  await loadPayments();
++  state.suggestions = [];
++  renderMatches();
++  renderPayments();
++}
++
++
+diff --git a/js/storage.js b/js/storage.js
+index e3d50ab..cc73910 100644
+--- a/js/storage.js
++++ b/js/storage.js
+@@ -1,9 +1,10 @@
+ /**
+  * IndexedDB persistence. Deposits are keyed by day number, so a day can exist only once.
++ * Version 2 adds payments (manual UPI transactions) and bankLines (statement credits already used).
+  */
+ 
+ const DB_NAME = '365-days-challenge';
+-const DB_VERSION = 1;
++const DB_VERSION = 2;
+ let dbPromise = null;
+ 
+ function openDb() {
+@@ -18,6 +19,12 @@ function openDb() {
+         if (!db.objectStoreNames.contains('undoneLog')) {
+           db.createObjectStore('undoneLog', { keyPath: 'id', autoIncrement: true });
+         }
++        if (!db.objectStoreNames.contains('payments')) {
++          db.createObjectStore('payments', { keyPath: 'ref' });
++        }
++        if (!db.objectStoreNames.contains('bankLines')) {
++          db.createObjectStore('bankLines', { keyPath: 'fingerprint' });
++        }
+       };
+       req.onsuccess = () => resolve(req.result);
+       req.onerror = () => {
+@@ -47,18 +54,68 @@ export const putDeposit = (record) => request('deposits', 'readwrite', (s) => s.
+ export const deleteDeposit = (day) => request('deposits', 'readwrite', (s) => s.delete(day));
+ export const addUndone = (entry) => request('undoneLog', 'readwrite', (s) => s.add(entry));
+ export const getUndoneLog = () => request('undoneLog', 'readonly', (s) => s.getAll());
++export const getAllPayments = () => request('payments', 'readonly', (s) => s.getAll());
++export const putPayment = (payment) => request('payments', 'readwrite', (s) => s.put(payment));
++export const getAllBankLines = () => request('bankLines', 'readonly', (s) => s.getAll());
++
++/**
++ * Completes a day from a verified bank match, in one transaction. Checks that the day is
++ * still free, that the payment is still pending, and that the bank line is unused. If any
++ * check fails, nothing is written.
++ */
++export function commitMatch({ deposit, payment, bankLine }) {
++  return openDb().then((db) => new Promise((resolve, reject) => {
++    const tx = db.transaction(['deposits', 'payments', 'bankLines'], 'readwrite');
++    const dep = tx.objectStore('deposits');
++    const pay = tx.objectStore('payments');
++    const bl = tx.objectStore('bankLines');
++    let failure = null;
++    const fail = (message) => {
++      failure = new Error(message);
++      tx.abort();
++    };
++
++    const getDeposit = dep.get(deposit.day);
++    getDeposit.onsuccess = () => {
++      if (getDeposit.result) return fail(`Day ${deposit.day} is already completed.`);
++      const getPayment = pay.get(payment.ref);
++      getPayment.onsuccess = () => {
++        if (!getPayment.result || getPayment.result.status !== 'pending') {
++          return fail('This payment is no longer pending.');
++        }
++        const getLine = bl.get(bankLine.fingerprint);
++        getLine.onsuccess = () => {
++          if (getLine.result) return fail('This bank transaction was already used for another deposit.');
++          dep.put(deposit);
++          pay.put(payment);
++          bl.put(bankLine);
++        };
++      };
++    };
++
++    tx.oncomplete = () => resolve();
++    tx.onerror = () => reject(failure || new Error('Could not save. Check that browser storage is available.'));
++    tx.onabort = () => reject(failure || new Error('Could not save. Check that browser storage is available.'));
++  }));
++}
+ 
+-/** Atomically replaces all deposits and the undo log (used by import and reset). */
+-export async function replaceAll(deposits, undoneLog) {
++/** Atomically replaces all deposits, the undo log, payments and used bank lines. */
++export async function replaceAll(deposits, undoneLog, payments = [], bankLines = []) {
+   const db = await openDb();
+   return new Promise((resolve, reject) => {
+-    const tx = db.transaction(['deposits', 'undoneLog'], 'readwrite');
++    const tx = db.transaction(['deposits', 'undoneLog', 'payments', 'bankLines'], 'readwrite');
+     const dep = tx.objectStore('deposits');
+     const log = tx.objectStore('undoneLog');
++    const pay = tx.objectStore('payments');
++    const bl = tx.objectStore('bankLines');
+     dep.clear();
+     log.clear();
++    pay.clear();
++    bl.clear();
+     deposits.forEach((r) => dep.put(r));
+     undoneLog.forEach((e) => log.add(e));
++    payments.forEach((p) => pay.put(p));
++    bankLines.forEach((b) => bl.put(b));
+     tx.oncomplete = () => resolve();
+     tx.onerror = () => reject(tx.error);
+     tx.onabort = () => reject(tx.error);
+diff --git a/js/upi.js b/js/upi.js
+new file mode 100644
+index 0000000..34c4aef
+--- /dev/null
++++ b/js/upi.js
+@@ -0,0 +1,228 @@
++/**
++ * Manual UPI mode: pure logic only (no DOM or storage), so it can be unit tested in Node.
++ *
++ * Money sent by UPI is not reported to this app. A payment only becomes a savings
++ * deposit after the user confirms a matching credit in their bank statement.
++ */
++
++export const PAYMENT_STATUSES = ['pending', 'matched', 'failed', 'cancelled'];
++const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I/L, easier to read aloud
++
++const UPI_ID_RE = /^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z][a-zA-Z0-9.\-]{1,63}$/;
++
++export function isValidUpiId(value) {
++  return typeof value === 'string' && UPI_ID_RE.test(value.trim());
++}
++
++/**
++ * Unique, bank-safe reference: letters and digits only, so banks keep it in the
++ * narration. Example: 365D200K7Q2MX
++ */
++export function makePaymentRef(day, rand = Math.random) {
++  let suffix = '';
++  for (let i = 0; i < 6; i++) suffix += REF_ALPHABET[Math.floor(rand() * REF_ALPHABET.length)];
++  return `365D${day}${suffix}`;
++}
++
++/** Upper-case, alphanumerics only. Used to find a reference inside a bank narration. */
++export function normalizeForMatch(text) {
++  return String(text ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
++}
++
++/**
++ * Builds a UPI deep link. Amount is whole rupees, which is all savings days use.
++ * Works in Android UPI apps and QR scanners.
++ */
++export function buildUpiLink({ vpa, name, amount, ref, note }) {
++  const enc = (v) => encodeURIComponent(String(v));
++  return [
++    `upi://pay?pa=${enc(vpa)}`,
++    `pn=${enc(name)}`,
++    `am=${enc(amount)}`,
++    'cu=INR',
++    `tn=${enc(note)}`,
++    `tr=${enc(ref)}`,
++  ].join('&');
++}
++
++/** Rejects anything that is not a plain positive whole-rupee amount. */
++export function parseAmount(value) {
++  const cleaned = String(value ?? '').replace(/[₹,\s]/g, '');
++  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return NaN;
++  const n = Number(cleaned);
++  return Number.isInteger(n) && n > 0 ? n : NaN;
++}
++
++const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
++
++function validYmd(y, m, d) {
++  const date = new Date(Date.UTC(y, m - 1, d));
++  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
++    ? `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
++    : null;
++}
++
++/**
++ * Accepts common Indian bank statement date formats and returns YYYY-MM-DD, or null.
++ * Handles 01/02/2026, 01-02-26, 01-Feb-2026, 2026-02-01, and "01 Feb 2026".
++ */
++export function parseStatementDate(value) {
++  const s = String(value ?? '').trim();
++  let m;
++  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) return validYmd(+m[1], +m[2], +m[3]);
++  if ((m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/.exec(s))) {
++    const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
++    return validYmd(year, +m[2], +m[1]); // Indian statements use day first
++  }
++  if ((m = /^(\d{1,2})[\s\-]([A-Za-z]{3})[a-z]*[\s\-,]*(\d{4}|\d{2})$/.exec(s))) {
++    const month = MONTHS[m[2].toLowerCase()];
++    const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
++    return month ? validYmd(year, month, +m[1]) : null;
++  }
++  return null;
++}
++
++/** RFC 4180 style CSV parser: quoted fields, escaped quotes, CRLF or LF, BOM stripped. */
++export function parseCsv(text) {
++  const src = String(text ?? '').replace(/^\ufeff/, '');
++  const rows = [];
++  let row = [];
++  let field = '';
++  let inQuotes = false;
++  for (let i = 0; i < src.length; i++) {
++    const c = src[i];
++    if (inQuotes) {
++      if (c === '"') {
++        if (src[i + 1] === '"') { field += '"'; i++; } else inQuotes = false;
++      } else {
++        field += c;
++      }
++    } else if (c === '"') {
++      inQuotes = true;
++    } else if (c === ',') {
++      row.push(field); field = '';
++    } else if (c === '\n' || c === '\r') {
++      if (c === '\r' && src[i + 1] === '\n') i++;
++      row.push(field); field = '';
++      rows.push(row); row = [];
++    } else {
++      field += c;
++    }
++  }
++  if (field !== '' || row.length) { row.push(field); rows.push(row); }
++  return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
++}
++
++/**
++ * Guesses which columns hold the date, narration and credit amount from the header row.
++ * The user can override every guess in the UI.
++ */
++export function detectColumns(headers) {
++  const h = headers.map((x) => String(x).trim().toLowerCase());
++  const find = (re, exclude = null) => h.findIndex((x) => re.test(x) && !(exclude && exclude.test(x)));
++  return {
++    date: find(/value date|txn date|transaction date|^date$|date/),
++    description: find(/narration|description|particular|remark|details/),
++    credit: find(/credit|deposit|\bcr\b|amount\s*\(?cr/, /debit|withdraw|\bdr\b/),
++  };
++}
++
++/**
++ * Turns parsed statement rows into credit transactions.
++ * Each credit gets a fingerprint (date|amount|narration, plus an occurrence number) so
++ * re-importing the same statement never counts a bank line twice.
++ */
++export function parseStatement(rows, mapping) {
++  const [headerRow, ...body] = rows;
++  const credits = [];
++  const errors = [];
++  const seen = new Map();
++  let skipped = 0;
++
++  body.forEach((row, i) => {
++    const lineNo = i + 2;
++    const amount = parseAmount(row[mapping.credit]);
++    if (Number.isNaN(amount)) { skipped++; return; } // debit, blank, or non-amount row
++    const date = parseStatementDate(row[mapping.date]);
++    if (!date) { errors.push(`Line ${lineNo}: unrecognised date "${row[mapping.date] ?? ''}".`); return; }
++    const description = String(row[mapping.description] ?? '').trim();
++    const base = `${date}|${amount}|${normalizeForMatch(description)}`;
++    const occurrence = (seen.get(base) ?? 0) + 1;
++    seen.set(base, occurrence);
++    credits.push({ date, amount, description, fingerprint: `${base}|${occurrence}` });
++  });
++
++  return { credits, skipped, errors, headers: headerRow ?? [] };
++}
++
++/**
++ * Suggests which pending payment each bank credit belongs to. Nothing is applied here;
++ * the user confirms every suggestion.
++ *
++ * Strong: amount matches, the credit is on or after the payment was created, and the
++ *         reference appears in the narration.
++ * Weak:   amount and date match but the reference is missing. Shown only when there is
++ *         exactly one candidate on each side, so it is never a guess between two payments.
++ *
++ * @param {object[]} payments   payments in status 'pending'
++ * @param {object[]} credits    from parseStatement
++ * @param {Set<string>} usedFingerprints bank lines already matched to a deposit
++ */
++export function suggestMatches(payments, credits, usedFingerprints = new Set()) {
++  const open = payments.filter((p) => p.status === 'pending');
++  const available = credits.filter((c) => !usedFingerprints.has(c.fingerprint));
++  const suggestions = [];
++  const takenPayments = new Set();
++  const takenCredits = new Set();
++
++  const eligible = (p, c) => p.amount === c.amount && c.date >= p.createdDate;
++
++  // Pass 1: strong matches on reference.
++  for (const p of open) {
++    const ref = normalizeForMatch(p.ref);
++    const hit = available.find((c) => !takenCredits.has(c.fingerprint) && eligible(p, c)
++      && normalizeForMatch(c.description).includes(ref));
++    if (hit) {
++      takenPayments.add(p.ref);
++      takenCredits.add(hit.fingerprint);
++      suggestions.push({ payment: p, credit: hit, strength: 'strong' });
++    }
++  }
++
++  // Pass 2: weak matches, only when unambiguous.
++  for (const p of open) {
++    if (takenPayments.has(p.ref)) continue;
++    const candidates = available.filter((c) => !takenCredits.has(c.fingerprint) && eligible(p, c));
++    if (candidates.length !== 1) continue;
++    const credit = candidates[0];
++    const otherClaimants = open.filter((q) => q !== p && !takenPayments.has(q.ref) && eligible(q, credit));
++    if (otherClaimants.length === 0) {
++      takenPayments.add(p.ref);
++      takenCredits.add(credit.fingerprint);
++      suggestions.push({ payment: p, credit, strength: 'weak' });
++    }
++  }
++
++  return suggestions;
++}
++
++/** Checks payment records loaded from a backup file. */
++export function validatePayments(list) {
++  const errors = [];
++  const valid = [];
++  if (!Array.isArray(list)) return { ok: true, errors, payments: [] };
++  list.forEach((p, i) => {
++    const label = `Payment ${i + 1}`;
++    if (!p || typeof p.ref !== 'string' || !/^365D\d{1,3}[A-Z0-9]{6}$/.test(p.ref)) {
++      errors.push(`${label}: reference is invalid.`); return;
++    }
++    if (!Number.isInteger(p.day) || p.day < 1 || p.day > 365 || p.amount !== p.day) {
++      errors.push(`${label}: amount must equal its savings day.`); return;
++    }
++    if (!PAYMENT_STATUSES.includes(p.status)) {
++      errors.push(`${label}: unknown status.`); return;
++    }
++    valid.push(p);
++  });
++  return { ok: errors.length === 0, errors, payments: valid };
++}
+diff --git a/js/vendor/qrcode.js b/js/vendor/qrcode.js
+new file mode 100644
+index 0000000..76889b5
+--- /dev/null
++++ b/js/vendor/qrcode.js
+@@ -0,0 +1,2297 @@
++//---------------------------------------------------------------------
++//
++// QR Code Generator for JavaScript
++//
++// Copyright (c) 2009 Kazuhiko Arase
++//
++// URL: http://www.d-project.com/
++//
++// Licensed under the MIT license:
++//  http://www.opensource.org/licenses/mit-license.php
++//
++// The word 'QR Code' is registered trademark of
++// DENSO WAVE INCORPORATED
++//  http://www.denso-wave.com/qrcode/faqpatent-e.html
++//
++//---------------------------------------------------------------------
++
++var qrcode = function() {
++
++  //---------------------------------------------------------------------
++  // qrcode
++  //---------------------------------------------------------------------
++
++  /**
++   * qrcode
++   * @param typeNumber 1 to 40
++   * @param errorCorrectionLevel 'L','M','Q','H'
++   */
++  var qrcode = function(typeNumber, errorCorrectionLevel) {
++
++    var PAD0 = 0xEC;
++    var PAD1 = 0x11;
++
++    var _typeNumber = typeNumber;
++    var _errorCorrectionLevel = QRErrorCorrectionLevel[errorCorrectionLevel];
++    var _modules = null;
++    var _moduleCount = 0;
++    var _dataCache = null;
++    var _dataList = [];
++
++    var _this = {};
++
++    var makeImpl = function(test, maskPattern) {
++
++      _moduleCount = _typeNumber * 4 + 17;
++      _modules = function(moduleCount) {
++        var modules = new Array(moduleCount);
++        for (var row = 0; row < moduleCount; row += 1) {
++          modules[row] = new Array(moduleCount);
++          for (var col = 0; col < moduleCount; col += 1) {
++            modules[row][col] = null;
++          }
++        }
++        return modules;
++      }(_moduleCount);
++
++      setupPositionProbePattern(0, 0);
++      setupPositionProbePattern(_moduleCount - 7, 0);
++      setupPositionProbePattern(0, _moduleCount - 7);
++      setupPositionAdjustPattern();
++      setupTimingPattern();
++      setupTypeInfo(test, maskPattern);
++
++      if (_typeNumber >= 7) {
++        setupTypeNumber(test);
++      }
++
++      if (_dataCache == null) {
++        _dataCache = createData(_typeNumber, _errorCorrectionLevel, _dataList);
++      }
++
++      mapData(_dataCache, maskPattern);
++    };
++
++    var setupPositionProbePattern = function(row, col) {
++
++      for (var r = -1; r <= 7; r += 1) {
++
++        if (row + r <= -1 || _moduleCount <= row + r) continue;
++
++        for (var c = -1; c <= 7; c += 1) {
++
++          if (col + c <= -1 || _moduleCount <= col + c) continue;
++
++          if ( (0 <= r && r <= 6 && (c == 0 || c == 6) )
++              || (0 <= c && c <= 6 && (r == 0 || r == 6) )
++              || (2 <= r && r <= 4 && 2 <= c && c <= 4) ) {
++            _modules[row + r][col + c] = true;
++          } else {
++            _modules[row + r][col + c] = false;
++          }
++        }
++      }
++    };
++
++    var getBestMaskPattern = function() {
++
++      var minLostPoint = 0;
++      var pattern = 0;
++
++      for (var i = 0; i < 8; i += 1) {
++
++        makeImpl(true, i);
++
++        var lostPoint = QRUtil.getLostPoint(_this);
++
++        if (i == 0 || minLostPoint > lostPoint) {
++          minLostPoint = lostPoint;
++          pattern = i;
++        }
++      }
++
++      return pattern;
++    };
++
++    var setupTimingPattern = function() {
++
++      for (var r = 8; r < _moduleCount - 8; r += 1) {
++        if (_modules[r][6] != null) {
++          continue;
++        }
++        _modules[r][6] = (r % 2 == 0);
++      }
++
++      for (var c = 8; c < _moduleCount - 8; c += 1) {
++        if (_modules[6][c] != null) {
++          continue;
++        }
++        _modules[6][c] = (c % 2 == 0);
++      }
++    };
++
++    var setupPositionAdjustPattern = function() {
++
++      var pos = QRUtil.getPatternPosition(_typeNumber);
++
++      for (var i = 0; i < pos.length; i += 1) {
++
++        for (var j = 0; j < pos.length; j += 1) {
++
++          var row = pos[i];
++          var col = pos[j];
++
++          if (_modules[row][col] != null) {
++            continue;
++          }
++
++          for (var r = -2; r <= 2; r += 1) {
++
++            for (var c = -2; c <= 2; c += 1) {
++
++              if (r == -2 || r == 2 || c == -2 || c == 2
++                  || (r == 0 && c == 0) ) {
++                _modules[row + r][col + c] = true;
++              } else {
++                _modules[row + r][col + c] = false;
++              }
++            }
++          }
++        }
++      }
++    };
++
++    var setupTypeNumber = function(test) {
++
++      var bits = QRUtil.getBCHTypeNumber(_typeNumber);
++
++      for (var i = 0; i < 18; i += 1) {
++        var mod = (!test && ( (bits >> i) & 1) == 1);
++        _modules[Math.floor(i / 3)][i % 3 + _moduleCount - 8 - 3] = mod;
++      }
++
++      for (var i = 0; i < 18; i += 1) {
++        var mod = (!test && ( (bits >> i) & 1) == 1);
++        _modules[i % 3 + _moduleCount - 8 - 3][Math.floor(i / 3)] = mod;
++      }
++    };
++
++    var setupTypeInfo = function(test, maskPattern) {
++
++      var data = (_errorCorrectionLevel << 3) | maskPattern;
++      var bits = QRUtil.getBCHTypeInfo(data);
++
++      // vertical
++      for (var i = 0; i < 15; i += 1) {
++
++        var mod = (!test && ( (bits >> i) & 1) == 1);
++
++        if (i < 6) {
++          _modules[i][8] = mod;
++        } else if (i < 8) {
++          _modules[i + 1][8] = mod;
++        } else {
++          _modules[_moduleCount - 15 + i][8] = mod;
++        }
++      }
++
++      // horizontal
++      for (var i = 0; i < 15; i += 1) {
++
++        var mod = (!test && ( (bits >> i) & 1) == 1);
++
++        if (i < 8) {
++          _modules[8][_moduleCount - i - 1] = mod;
++        } else if (i < 9) {
++          _modules[8][15 - i - 1 + 1] = mod;
++        } else {
++          _modules[8][15 - i - 1] = mod;
++        }
++      }
++
++      // fixed module
++      _modules[_moduleCount - 8][8] = (!test);
++    };
++
++    var mapData = function(data, maskPattern) {
++
++      var inc = -1;
++      var row = _moduleCount - 1;
++      var bitIndex = 7;
++      var byteIndex = 0;
++      var maskFunc = QRUtil.getMaskFunction(maskPattern);
++
++      for (var col = _moduleCount - 1; col > 0; col -= 2) {
++
++        if (col == 6) col -= 1;
++
++        while (true) {
++
++          for (var c = 0; c < 2; c += 1) {
++
++            if (_modules[row][col - c] == null) {
++
++              var dark = false;
++
++              if (byteIndex < data.length) {
++                dark = ( ( (data[byteIndex] >>> bitIndex) & 1) == 1);
++              }
++
++              var mask = maskFunc(row, col - c);
++
++              if (mask) {
++                dark = !dark;
++              }
++
++              _modules[row][col - c] = dark;
++              bitIndex -= 1;
++
++              if (bitIndex == -1) {
++                byteIndex += 1;
++                bitIndex = 7;
++              }
++            }
++          }
++
++          row += inc;
++
++          if (row < 0 || _moduleCount <= row) {
++            row -= inc;
++            inc = -inc;
++            break;
++          }
++        }
++      }
++    };
++
++    var createBytes = function(buffer, rsBlocks) {
++
++      var offset = 0;
++
++      var maxDcCount = 0;
++      var maxEcCount = 0;
++
++      var dcdata = new Array(rsBlocks.length);
++      var ecdata = new Array(rsBlocks.length);
++
++      for (var r = 0; r < rsBlocks.length; r += 1) {
++
++        var dcCount = rsBlocks[r].dataCount;
++        var ecCount = rsBlocks[r].totalCount - dcCount;
++
++        maxDcCount = Math.max(maxDcCount, dcCount);
++        maxEcCount = Math.max(maxEcCount, ecCount);
++
++        dcdata[r] = new Array(dcCount);
++
++        for (var i = 0; i < dcdata[r].length; i += 1) {
++          dcdata[r][i] = 0xff & buffer.getBuffer()[i + offset];
++        }
++        offset += dcCount;
++
++        var rsPoly = QRUtil.getErrorCorrectPolynomial(ecCount);
++        var rawPoly = qrPolynomial(dcdata[r], rsPoly.getLength() - 1);
++
++        var modPoly = rawPoly.mod(rsPoly);
++        ecdata[r] = new Array(rsPoly.getLength() - 1);
++        for (var i = 0; i < ecdata[r].length; i += 1) {
++          var modIndex = i + modPoly.getLength() - ecdata[r].length;
++          ecdata[r][i] = (modIndex >= 0)? modPoly.getAt(modIndex) : 0;
++        }
++      }
++
++      var totalCodeCount = 0;
++      for (var i = 0; i < rsBlocks.length; i += 1) {
++        totalCodeCount += rsBlocks[i].totalCount;
++      }
++
++      var data = new Array(totalCodeCount);
++      var index = 0;
++
++      for (var i = 0; i < maxDcCount; i += 1) {
++        for (var r = 0; r < rsBlocks.length; r += 1) {
++          if (i < dcdata[r].length) {
++            data[index] = dcdata[r][i];
++            index += 1;
++          }
++        }
++      }
++
++      for (var i = 0; i < maxEcCount; i += 1) {
++        for (var r = 0; r < rsBlocks.length; r += 1) {
++          if (i < ecdata[r].length) {
++            data[index] = ecdata[r][i];
++            index += 1;
++          }
++        }
++      }
++
++      return data;
++    };
++
++    var createData = function(typeNumber, errorCorrectionLevel, dataList) {
++
++      var rsBlocks = QRRSBlock.getRSBlocks(typeNumber, errorCorrectionLevel);
++
++      var buffer = qrBitBuffer();
++
++      for (var i = 0; i < dataList.length; i += 1) {
++        var data = dataList[i];
++        buffer.put(data.getMode(), 4);
++        buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber) );
++        data.write(buffer);
++      }
++
++      // calc num max data.
++      var totalDataCount = 0;
++      for (var i = 0; i < rsBlocks.length; i += 1) {
++        totalDataCount += rsBlocks[i].dataCount;
++      }
++
++      if (buffer.getLengthInBits() > totalDataCount * 8) {
++        throw 'code length overflow. ('
++          + buffer.getLengthInBits()
++          + '>'
++          + totalDataCount * 8
++          + ')';
++      }
++
++      // end code
++      if (buffer.getLengthInBits() + 4 <= totalDataCount * 8) {
++        buffer.put(0, 4);
++      }
++
++      // padding
++      while (buffer.getLengthInBits() % 8 != 0) {
++        buffer.putBit(false);
++      }
++
++      // padding
++      while (true) {
++
++        if (buffer.getLengthInBits() >= totalDataCount * 8) {
++          break;
++        }
++        buffer.put(PAD0, 8);
++
++        if (buffer.getLengthInBits() >= totalDataCount * 8) {
++          break;
++        }
++        buffer.put(PAD1, 8);
++      }
++
++      return createBytes(buffer, rsBlocks);
++    };
++
++    _this.addData = function(data, mode) {
++
++      mode = mode || 'Byte';
++
++      var newData = null;
++
++      switch(mode) {
++      case 'Numeric' :
++        newData = qrNumber(data);
++        break;
++      case 'Alphanumeric' :
++        newData = qrAlphaNum(data);
++        break;
++      case 'Byte' :
++        newData = qr8BitByte(data);
++        break;
++      case 'Kanji' :
++        newData = qrKanji(data);
++        break;
++      default :
++        throw 'mode:' + mode;
++      }
++
++      _dataList.push(newData);
++      _dataCache = null;
++    };
++
++    _this.isDark = function(row, col) {
++      if (row < 0 || _moduleCount <= row || col < 0 || _moduleCount <= col) {
++        throw row + ',' + col;
++      }
++      return _modules[row][col];
++    };
++
++    _this.getModuleCount = function() {
++      return _moduleCount;
++    };
++
++    _this.make = function() {
++      if (_typeNumber < 1) {
++        var typeNumber = 1;
++
++        for (; typeNumber < 40; typeNumber++) {
++          var rsBlocks = QRRSBlock.getRSBlocks(typeNumber, _errorCorrectionLevel);
++          var buffer = qrBitBuffer();
++
++          for (var i = 0; i < _dataList.length; i++) {
++            var data = _dataList[i];
++            buffer.put(data.getMode(), 4);
++            buffer.put(data.getLength(), QRUtil.getLengthInBits(data.getMode(), typeNumber) );
++            data.write(buffer);
++          }
++
++          var totalDataCount = 0;
++          for (var i = 0; i < rsBlocks.length; i++) {
++            totalDataCount += rsBlocks[i].dataCount;
++          }
++
++          if (buffer.getLengthInBits() <= totalDataCount * 8) {
++            break;
++          }
++        }
++
++        _typeNumber = typeNumber;
++      }
++
++      makeImpl(false, getBestMaskPattern() );
++    };
++
++    _this.createTableTag = function(cellSize, margin) {
++
++      cellSize = cellSize || 2;
++      margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
++
++      var qrHtml = '';
++
++      qrHtml += '<table style="';
++      qrHtml += ' border-width: 0px; border-style: none;';
++      qrHtml += ' border-collapse: collapse;';
++      qrHtml += ' padding: 0px; margin: ' + margin + 'px;';
++      qrHtml += '">';
++      qrHtml += '<tbody>';
++
++      for (var r = 0; r < _this.getModuleCount(); r += 1) {
++
++        qrHtml += '<tr>';
++
++        for (var c = 0; c < _this.getModuleCount(); c += 1) {
++          qrHtml += '<td style="';
++          qrHtml += ' border-width: 0px; border-style: none;';
++          qrHtml += ' border-collapse: collapse;';
++          qrHtml += ' padding: 0px; margin: 0px;';
++          qrHtml += ' width: ' + cellSize + 'px;';
++          qrHtml += ' height: ' + cellSize + 'px;';
++          qrHtml += ' background-color: ';
++          qrHtml += _this.isDark(r, c)? '#000000' : '#ffffff';
++          qrHtml += ';';
++          qrHtml += '"/>';
++        }
++
++        qrHtml += '</tr>';
++      }
++
++      qrHtml += '</tbody>';
++      qrHtml += '</table>';
++
++      return qrHtml;
++    };
++
++    _this.createSvgTag = function(cellSize, margin, alt, title) {
++
++      var opts = {};
++      if (typeof arguments[0] == 'object') {
++        // Called by options.
++        opts = arguments[0];
++        // overwrite cellSize and margin.
++        cellSize = opts.cellSize;
++        margin = opts.margin;
++        alt = opts.alt;
++        title = opts.title;
++      }
++
++      cellSize = cellSize || 2;
++      margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
++
++      // Compose alt property surrogate
++      alt = (typeof alt === 'string') ? {text: alt} : alt || {};
++      alt.text = alt.text || null;
++      alt.id = (alt.text) ? alt.id || 'qrcode-description' : null;
++
++      // Compose title property surrogate
++      title = (typeof title === 'string') ? {text: title} : title || {};
++      title.text = title.text || null;
++      title.id = (title.text) ? title.id || 'qrcode-title' : null;
++
++      var size = _this.getModuleCount() * cellSize + margin * 2;
++      var c, mc, r, mr, qrSvg='', rect;
++
++      rect = 'l' + cellSize + ',0 0,' + cellSize +
++        ' -' + cellSize + ',0 0,-' + cellSize + 'z ';
++
++      qrSvg += '<svg version="1.1" xmlns="http://www.w3.org/2000/svg"';
++      qrSvg += !opts.scalable ? ' width="' + size + 'px" height="' + size + 'px"' : '';
++      qrSvg += ' viewBox="0 0 ' + size + ' ' + size + '" ';
++      qrSvg += ' preserveAspectRatio="xMinYMin meet"';
++      qrSvg += (title.text || alt.text) ? ' role="img" aria-labelledby="' +
++          escapeXml([title.id, alt.id].join(' ').trim() ) + '"' : '';
++      qrSvg += '>';
++      qrSvg += (title.text) ? '<title id="' + escapeXml(title.id) + '">' +
++          escapeXml(title.text) + '</title>' : '';
++      qrSvg += (alt.text) ? '<description id="' + escapeXml(alt.id) + '">' +
++          escapeXml(alt.text) + '</description>' : '';
++      qrSvg += '<rect width="100%" height="100%" fill="white" cx="0" cy="0"/>';
++      qrSvg += '<path d="';
++
++      for (r = 0; r < _this.getModuleCount(); r += 1) {
++        mr = r * cellSize + margin;
++        for (c = 0; c < _this.getModuleCount(); c += 1) {
++          if (_this.isDark(r, c) ) {
++            mc = c*cellSize+margin;
++            qrSvg += 'M' + mc + ',' + mr + rect;
++          }
++        }
++      }
++
++      qrSvg += '" stroke="transparent" fill="black"/>';
++      qrSvg += '</svg>';
++
++      return qrSvg;
++    };
++
++    _this.createDataURL = function(cellSize, margin) {
++
++      cellSize = cellSize || 2;
++      margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
++
++      var size = _this.getModuleCount() * cellSize + margin * 2;
++      var min = margin;
++      var max = size - margin;
++
++      return createDataURL(size, size, function(x, y) {
++        if (min <= x && x < max && min <= y && y < max) {
++          var c = Math.floor( (x - min) / cellSize);
++          var r = Math.floor( (y - min) / cellSize);
++          return _this.isDark(r, c)? 0 : 1;
++        } else {
++          return 1;
++        }
++      } );
++    };
++
++    _this.createImgTag = function(cellSize, margin, alt) {
++
++      cellSize = cellSize || 2;
++      margin = (typeof margin == 'undefined')? cellSize * 4 : margin;
++
++      var size = _this.getModuleCount() * cellSize + margin * 2;
++
++      var img = '';
++      img += '<img';
++      img += '\u0020src="';
++      img += _this.createDataURL(cellSize, margin);
++      img += '"';
++      img += '\u0020width="';
++      img += size;
++      img += '"';
++      img += '\u0020height="';
++      img += size;
++      img += '"';
++      if (alt) {
++        img += '\u0020alt="';
++        img += escapeXml(alt);
++        img += '"';
++      }
++      img += '/>';
++
++      return img;
++    };
++
++    var escapeXml = function(s) {
++      var escaped = '';
++      for (var i = 0; i < s.length; i += 1) {
++        var c = s.charAt(i);
++        switch(c) {
++        case '<': escaped += '&lt;'; break;
++        case '>': escaped += '&gt;'; break;
++        case '&': escaped += '&amp;'; break;
++        case '"': escaped += '&quot;'; break;
++        default : escaped += c; break;
++        }
++      }
++      return escaped;
++    };
++
++    var _createHalfASCII = function(margin) {
++      var cellSize = 1;
++      margin = (typeof margin == 'undefined')? cellSize * 2 : margin;
++
++      var size = _this.getModuleCount() * cellSize + margin * 2;
++      var min = margin;
++      var max = size - margin;
++
++      var y, x, r1, r2, p;
++
++      var blocks = {
++        '██': '█',
++        '█ ': '▀',
++        ' █': '▄',
++        '  ': ' '
++      };
++
++      var blocksLastLineNoMargin = {
++        '██': '▀',
++        '█ ': '▀',
++        ' █': ' ',
++        '  ': ' '
++      };
++
++      var ascii = '';
++      for (y = 0; y < size; y += 2) {
++        r1 = Math.floor((y - min) / cellSize);
++        r2 = Math.floor((y + 1 - min) / cellSize);
++        for (x = 0; x < size; x += 1) {
++          p = '█';
++
++          if (min <= x && x < max && min <= y && y < max && _this.isDark(r1, Math.floor((x - min) / cellSize))) {
++            p = ' ';
++          }
++
++          if (min <= x && x < max && min <= y+1 && y+1 < max && _this.isDark(r2, Math.floor((x - min) / cellSize))) {
++            p += ' ';
++          }
++          else {
++            p += '█';
++          }
++
++          // Output 2 characters per pixel, to create full square. 1 character per pixels gives only half width of square.
++          ascii += (margin < 1 && y+1 >= max) ? blocksLastLineNoMargin[p] : blocks[p];
++        }
++
++        ascii += '\n';
++      }
++
++      if (size % 2 && margin > 0) {
++        return ascii.substring(0, ascii.length - size - 1) + Array(size+1).join('▀');
++      }
++
++      return ascii.substring(0, ascii.length-1);
++    };
++
++    _this.createASCII = function(cellSize, margin) {
++      cellSize = cellSize || 1;
++
++      if (cellSize < 2) {
++        return _createHalfASCII(margin);
++      }
++
++      cellSize -= 1;
++      margin = (typeof margin == 'undefined')? cellSize * 2 : margin;
++
++      var size = _this.getModuleCount() * cellSize + margin * 2;
++      var min = margin;
++      var max = size - margin;
++
++      var y, x, r, p;
++
++      var white = Array(cellSize+1).join('██');
++      var black = Array(cellSize+1).join('  ');
++
++      var ascii = '';
++      var line = '';
++      for (y = 0; y < size; y += 1) {
++        r = Math.floor( (y - min) / cellSize);
++        line = '';
++        for (x = 0; x < size; x += 1) {
++          p = 1;
++
++          if (min <= x && x < max && min <= y && y < max && _this.isDark(r, Math.floor((x - min) / cellSize))) {
++            p = 0;
++          }
++
++          // Output 2 characters per pixel, to create full square. 1 character per pixels gives only half width of square.
++          line += p ? white : black;
++        }
++
++        for (r = 0; r < cellSize; r += 1) {
++          ascii += line + '\n';
++        }
++      }
++
++      return ascii.substring(0, ascii.length-1);
++    };
++
++    _this.renderTo2dContext = function(context, cellSize) {
++      cellSize = cellSize || 2;
++      var length = _this.getModuleCount();
++      for (var row = 0; row < length; row++) {
++        for (var col = 0; col < length; col++) {
++          context.fillStyle = _this.isDark(row, col) ? 'black' : 'white';
++          context.fillRect(row * cellSize, col * cellSize, cellSize, cellSize);
++        }
++      }
++    }
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // qrcode.stringToBytes
++  //---------------------------------------------------------------------
++
++  qrcode.stringToBytesFuncs = {
++    'default' : function(s) {
++      var bytes = [];
++      for (var i = 0; i < s.length; i += 1) {
++        var c = s.charCodeAt(i);
++        bytes.push(c & 0xff);
++      }
++      return bytes;
++    }
++  };
++
++  qrcode.stringToBytes = qrcode.stringToBytesFuncs['default'];
++
++  //---------------------------------------------------------------------
++  // qrcode.createStringToBytes
++  //---------------------------------------------------------------------
++
++  /**
++   * @param unicodeData base64 string of byte array.
++   * [16bit Unicode],[16bit Bytes], ...
++   * @param numChars
++   */
++  qrcode.createStringToBytes = function(unicodeData, numChars) {
++
++    // create conversion map.
++
++    var unicodeMap = function() {
++
++      var bin = base64DecodeInputStream(unicodeData);
++      var read = function() {
++        var b = bin.read();
++        if (b == -1) throw 'eof';
++        return b;
++      };
++
++      var count = 0;
++      var unicodeMap = {};
++      while (true) {
++        var b0 = bin.read();
++        if (b0 == -1) break;
++        var b1 = read();
++        var b2 = read();
++        var b3 = read();
++        var k = String.fromCharCode( (b0 << 8) | b1);
++        var v = (b2 << 8) | b3;
++        unicodeMap[k] = v;
++        count += 1;
++      }
++      if (count != numChars) {
++        throw count + ' != ' + numChars;
++      }
++
++      return unicodeMap;
++    }();
++
++    var unknownChar = '?'.charCodeAt(0);
++
++    return function(s) {
++      var bytes = [];
++      for (var i = 0; i < s.length; i += 1) {
++        var c = s.charCodeAt(i);
++        if (c < 128) {
++          bytes.push(c);
++        } else {
++          var b = unicodeMap[s.charAt(i)];
++          if (typeof b == 'number') {
++            if ( (b & 0xff) == b) {
++              // 1byte
++              bytes.push(b);
++            } else {
++              // 2bytes
++              bytes.push(b >>> 8);
++              bytes.push(b & 0xff);
++            }
++          } else {
++            bytes.push(unknownChar);
++          }
++        }
++      }
++      return bytes;
++    };
++  };
++
++  //---------------------------------------------------------------------
++  // QRMode
++  //---------------------------------------------------------------------
++
++  var QRMode = {
++    MODE_NUMBER :    1 << 0,
++    MODE_ALPHA_NUM : 1 << 1,
++    MODE_8BIT_BYTE : 1 << 2,
++    MODE_KANJI :     1 << 3
++  };
++
++  //---------------------------------------------------------------------
++  // QRErrorCorrectionLevel
++  //---------------------------------------------------------------------
++
++  var QRErrorCorrectionLevel = {
++    L : 1,
++    M : 0,
++    Q : 3,
++    H : 2
++  };
++
++  //---------------------------------------------------------------------
++  // QRMaskPattern
++  //---------------------------------------------------------------------
++
++  var QRMaskPattern = {
++    PATTERN000 : 0,
++    PATTERN001 : 1,
++    PATTERN010 : 2,
++    PATTERN011 : 3,
++    PATTERN100 : 4,
++    PATTERN101 : 5,
++    PATTERN110 : 6,
++    PATTERN111 : 7
++  };
++
++  //---------------------------------------------------------------------
++  // QRUtil
++  //---------------------------------------------------------------------
++
++  var QRUtil = function() {
++
++    var PATTERN_POSITION_TABLE = [
++      [],
++      [6, 18],
++      [6, 22],
++      [6, 26],
++      [6, 30],
++      [6, 34],
++      [6, 22, 38],
++      [6, 24, 42],
++      [6, 26, 46],
++      [6, 28, 50],
++      [6, 30, 54],
++      [6, 32, 58],
++      [6, 34, 62],
++      [6, 26, 46, 66],
++      [6, 26, 48, 70],
++      [6, 26, 50, 74],
++      [6, 30, 54, 78],
++      [6, 30, 56, 82],
++      [6, 30, 58, 86],
++      [6, 34, 62, 90],
++      [6, 28, 50, 72, 94],
++      [6, 26, 50, 74, 98],
++      [6, 30, 54, 78, 102],
++      [6, 28, 54, 80, 106],
++      [6, 32, 58, 84, 110],
++      [6, 30, 58, 86, 114],
++      [6, 34, 62, 90, 118],
++      [6, 26, 50, 74, 98, 122],
++      [6, 30, 54, 78, 102, 126],
++      [6, 26, 52, 78, 104, 130],
++      [6, 30, 56, 82, 108, 134],
++      [6, 34, 60, 86, 112, 138],
++      [6, 30, 58, 86, 114, 142],
++      [6, 34, 62, 90, 118, 146],
++      [6, 30, 54, 78, 102, 126, 150],
++      [6, 24, 50, 76, 102, 128, 154],
++      [6, 28, 54, 80, 106, 132, 158],
++      [6, 32, 58, 84, 110, 136, 162],
++      [6, 26, 54, 82, 110, 138, 166],
++      [6, 30, 58, 86, 114, 142, 170]
++    ];
++    var G15 = (1 << 10) | (1 << 8) | (1 << 5) | (1 << 4) | (1 << 2) | (1 << 1) | (1 << 0);
++    var G18 = (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 8) | (1 << 5) | (1 << 2) | (1 << 0);
++    var G15_MASK = (1 << 14) | (1 << 12) | (1 << 10) | (1 << 4) | (1 << 1);
++
++    var _this = {};
++
++    var getBCHDigit = function(data) {
++      var digit = 0;
++      while (data != 0) {
++        digit += 1;
++        data >>>= 1;
++      }
++      return digit;
++    };
++
++    _this.getBCHTypeInfo = function(data) {
++      var d = data << 10;
++      while (getBCHDigit(d) - getBCHDigit(G15) >= 0) {
++        d ^= (G15 << (getBCHDigit(d) - getBCHDigit(G15) ) );
++      }
++      return ( (data << 10) | d) ^ G15_MASK;
++    };
++
++    _this.getBCHTypeNumber = function(data) {
++      var d = data << 12;
++      while (getBCHDigit(d) - getBCHDigit(G18) >= 0) {
++        d ^= (G18 << (getBCHDigit(d) - getBCHDigit(G18) ) );
++      }
++      return (data << 12) | d;
++    };
++
++    _this.getPatternPosition = function(typeNumber) {
++      return PATTERN_POSITION_TABLE[typeNumber - 1];
++    };
++
++    _this.getMaskFunction = function(maskPattern) {
++
++      switch (maskPattern) {
++
++      case QRMaskPattern.PATTERN000 :
++        return function(i, j) { return (i + j) % 2 == 0; };
++      case QRMaskPattern.PATTERN001 :
++        return function(i, j) { return i % 2 == 0; };
++      case QRMaskPattern.PATTERN010 :
++        return function(i, j) { return j % 3 == 0; };
++      case QRMaskPattern.PATTERN011 :
++        return function(i, j) { return (i + j) % 3 == 0; };
++      case QRMaskPattern.PATTERN100 :
++        return function(i, j) { return (Math.floor(i / 2) + Math.floor(j / 3) ) % 2 == 0; };
++      case QRMaskPattern.PATTERN101 :
++        return function(i, j) { return (i * j) % 2 + (i * j) % 3 == 0; };
++      case QRMaskPattern.PATTERN110 :
++        return function(i, j) { return ( (i * j) % 2 + (i * j) % 3) % 2 == 0; };
++      case QRMaskPattern.PATTERN111 :
++        return function(i, j) { return ( (i * j) % 3 + (i + j) % 2) % 2 == 0; };
++
++      default :
++        throw 'bad maskPattern:' + maskPattern;
++      }
++    };
++
++    _this.getErrorCorrectPolynomial = function(errorCorrectLength) {
++      var a = qrPolynomial([1], 0);
++      for (var i = 0; i < errorCorrectLength; i += 1) {
++        a = a.multiply(qrPolynomial([1, QRMath.gexp(i)], 0) );
++      }
++      return a;
++    };
++
++    _this.getLengthInBits = function(mode, type) {
++
++      if (1 <= type && type < 10) {
++
++        // 1 - 9
++
++        switch(mode) {
++        case QRMode.MODE_NUMBER    : return 10;
++        case QRMode.MODE_ALPHA_NUM : return 9;
++        case QRMode.MODE_8BIT_BYTE : return 8;
++        case QRMode.MODE_KANJI     : return 8;
++        default :
++          throw 'mode:' + mode;
++        }
++
++      } else if (type < 27) {
++
++        // 10 - 26
++
++        switch(mode) {
++        case QRMode.MODE_NUMBER    : return 12;
++        case QRMode.MODE_ALPHA_NUM : return 11;
++        case QRMode.MODE_8BIT_BYTE : return 16;
++        case QRMode.MODE_KANJI     : return 10;
++        default :
++          throw 'mode:' + mode;
++        }
++
++      } else if (type < 41) {
++
++        // 27 - 40
++
++        switch(mode) {
++        case QRMode.MODE_NUMBER    : return 14;
++        case QRMode.MODE_ALPHA_NUM : return 13;
++        case QRMode.MODE_8BIT_BYTE : return 16;
++        case QRMode.MODE_KANJI     : return 12;
++        default :
++          throw 'mode:' + mode;
++        }
++
++      } else {
++        throw 'type:' + type;
++      }
++    };
++
++    _this.getLostPoint = function(qrcode) {
++
++      var moduleCount = qrcode.getModuleCount();
++
++      var lostPoint = 0;
++
++      // LEVEL1
++
++      for (var row = 0; row < moduleCount; row += 1) {
++        for (var col = 0; col < moduleCount; col += 1) {
++
++          var sameCount = 0;
++          var dark = qrcode.isDark(row, col);
++
++          for (var r = -1; r <= 1; r += 1) {
++
++            if (row + r < 0 || moduleCount <= row + r) {
++              continue;
++            }
++
++            for (var c = -1; c <= 1; c += 1) {
++
++              if (col + c < 0 || moduleCount <= col + c) {
++                continue;
++              }
++
++              if (r == 0 && c == 0) {
++                continue;
++              }
++
++              if (dark == qrcode.isDark(row + r, col + c) ) {
++                sameCount += 1;
++              }
++            }
++          }
++
++          if (sameCount > 5) {
++            lostPoint += (3 + sameCount - 5);
++          }
++        }
++      };
++
++      // LEVEL2
++
++      for (var row = 0; row < moduleCount - 1; row += 1) {
++        for (var col = 0; col < moduleCount - 1; col += 1) {
++          var count = 0;
++          if (qrcode.isDark(row, col) ) count += 1;
++          if (qrcode.isDark(row + 1, col) ) count += 1;
++          if (qrcode.isDark(row, col + 1) ) count += 1;
++          if (qrcode.isDark(row + 1, col + 1) ) count += 1;
++          if (count == 0 || count == 4) {
++            lostPoint += 3;
++          }
++        }
++      }
++
++      // LEVEL3
++
++      for (var row = 0; row < moduleCount; row += 1) {
++        for (var col = 0; col < moduleCount - 6; col += 1) {
++          if (qrcode.isDark(row, col)
++              && !qrcode.isDark(row, col + 1)
++              &&  qrcode.isDark(row, col + 2)
++              &&  qrcode.isDark(row, col + 3)
++              &&  qrcode.isDark(row, col + 4)
++              && !qrcode.isDark(row, col + 5)
++              &&  qrcode.isDark(row, col + 6) ) {
++            lostPoint += 40;
++          }
++        }
++      }
++
++      for (var col = 0; col < moduleCount; col += 1) {
++        for (var row = 0; row < moduleCount - 6; row += 1) {
++          if (qrcode.isDark(row, col)
++              && !qrcode.isDark(row + 1, col)
++              &&  qrcode.isDark(row + 2, col)
++              &&  qrcode.isDark(row + 3, col)
++              &&  qrcode.isDark(row + 4, col)
++              && !qrcode.isDark(row + 5, col)
++              &&  qrcode.isDark(row + 6, col) ) {
++            lostPoint += 40;
++          }
++        }
++      }
++
++      // LEVEL4
++
++      var darkCount = 0;
++
++      for (var col = 0; col < moduleCount; col += 1) {
++        for (var row = 0; row < moduleCount; row += 1) {
++          if (qrcode.isDark(row, col) ) {
++            darkCount += 1;
++          }
++        }
++      }
++
++      var ratio = Math.abs(100 * darkCount / moduleCount / moduleCount - 50) / 5;
++      lostPoint += ratio * 10;
++
++      return lostPoint;
++    };
++
++    return _this;
++  }();
++
++  //---------------------------------------------------------------------
++  // QRMath
++  //---------------------------------------------------------------------
++
++  var QRMath = function() {
++
++    var EXP_TABLE = new Array(256);
++    var LOG_TABLE = new Array(256);
++
++    // initialize tables
++    for (var i = 0; i < 8; i += 1) {
++      EXP_TABLE[i] = 1 << i;
++    }
++    for (var i = 8; i < 256; i += 1) {
++      EXP_TABLE[i] = EXP_TABLE[i - 4]
++        ^ EXP_TABLE[i - 5]
++        ^ EXP_TABLE[i - 6]
++        ^ EXP_TABLE[i - 8];
++    }
++    for (var i = 0; i < 255; i += 1) {
++      LOG_TABLE[EXP_TABLE[i] ] = i;
++    }
++
++    var _this = {};
++
++    _this.glog = function(n) {
++
++      if (n < 1) {
++        throw 'glog(' + n + ')';
++      }
++
++      return LOG_TABLE[n];
++    };
++
++    _this.gexp = function(n) {
++
++      while (n < 0) {
++        n += 255;
++      }
++
++      while (n >= 256) {
++        n -= 255;
++      }
++
++      return EXP_TABLE[n];
++    };
++
++    return _this;
++  }();
++
++  //---------------------------------------------------------------------
++  // qrPolynomial
++  //---------------------------------------------------------------------
++
++  function qrPolynomial(num, shift) {
++
++    if (typeof num.length == 'undefined') {
++      throw num.length + '/' + shift;
++    }
++
++    var _num = function() {
++      var offset = 0;
++      while (offset < num.length && num[offset] == 0) {
++        offset += 1;
++      }
++      var _num = new Array(num.length - offset + shift);
++      for (var i = 0; i < num.length - offset; i += 1) {
++        _num[i] = num[i + offset];
++      }
++      return _num;
++    }();
++
++    var _this = {};
++
++    _this.getAt = function(index) {
++      return _num[index];
++    };
++
++    _this.getLength = function() {
++      return _num.length;
++    };
++
++    _this.multiply = function(e) {
++
++      var num = new Array(_this.getLength() + e.getLength() - 1);
++
++      for (var i = 0; i < _this.getLength(); i += 1) {
++        for (var j = 0; j < e.getLength(); j += 1) {
++          num[i + j] ^= QRMath.gexp(QRMath.glog(_this.getAt(i) ) + QRMath.glog(e.getAt(j) ) );
++        }
++      }
++
++      return qrPolynomial(num, 0);
++    };
++
++    _this.mod = function(e) {
++
++      if (_this.getLength() - e.getLength() < 0) {
++        return _this;
++      }
++
++      var ratio = QRMath.glog(_this.getAt(0) ) - QRMath.glog(e.getAt(0) );
++
++      var num = new Array(_this.getLength() );
++      for (var i = 0; i < _this.getLength(); i += 1) {
++        num[i] = _this.getAt(i);
++      }
++
++      for (var i = 0; i < e.getLength(); i += 1) {
++        num[i] ^= QRMath.gexp(QRMath.glog(e.getAt(i) ) + ratio);
++      }
++
++      // recursive call
++      return qrPolynomial(num, 0).mod(e);
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // QRRSBlock
++  //---------------------------------------------------------------------
++
++  var QRRSBlock = function() {
++
++    var RS_BLOCK_TABLE = [
++
++      // L
++      // M
++      // Q
++      // H
++
++      // 1
++      [1, 26, 19],
++      [1, 26, 16],
++      [1, 26, 13],
++      [1, 26, 9],
++
++      // 2
++      [1, 44, 34],
++      [1, 44, 28],
++      [1, 44, 22],
++      [1, 44, 16],
++
++      // 3
++      [1, 70, 55],
++      [1, 70, 44],
++      [2, 35, 17],
++      [2, 35, 13],
++
++      // 4
++      [1, 100, 80],
++      [2, 50, 32],
++      [2, 50, 24],
++      [4, 25, 9],
++
++      // 5
++      [1, 134, 108],
++      [2, 67, 43],
++      [2, 33, 15, 2, 34, 16],
++      [2, 33, 11, 2, 34, 12],
++
++      // 6
++      [2, 86, 68],
++      [4, 43, 27],
++      [4, 43, 19],
++      [4, 43, 15],
++
++      // 7
++      [2, 98, 78],
++      [4, 49, 31],
++      [2, 32, 14, 4, 33, 15],
++      [4, 39, 13, 1, 40, 14],
++
++      // 8
++      [2, 121, 97],
++      [2, 60, 38, 2, 61, 39],
++      [4, 40, 18, 2, 41, 19],
++      [4, 40, 14, 2, 41, 15],
++
++      // 9
++      [2, 146, 116],
++      [3, 58, 36, 2, 59, 37],
++      [4, 36, 16, 4, 37, 17],
++      [4, 36, 12, 4, 37, 13],
++
++      // 10
++      [2, 86, 68, 2, 87, 69],
++      [4, 69, 43, 1, 70, 44],
++      [6, 43, 19, 2, 44, 20],
++      [6, 43, 15, 2, 44, 16],
++
++      // 11
++      [4, 101, 81],
++      [1, 80, 50, 4, 81, 51],
++      [4, 50, 22, 4, 51, 23],
++      [3, 36, 12, 8, 37, 13],
++
++      // 12
++      [2, 116, 92, 2, 117, 93],
++      [6, 58, 36, 2, 59, 37],
++      [4, 46, 20, 6, 47, 21],
++      [7, 42, 14, 4, 43, 15],
++
++      // 13
++      [4, 133, 107],
++      [8, 59, 37, 1, 60, 38],
++      [8, 44, 20, 4, 45, 21],
++      [12, 33, 11, 4, 34, 12],
++
++      // 14
++      [3, 145, 115, 1, 146, 116],
++      [4, 64, 40, 5, 65, 41],
++      [11, 36, 16, 5, 37, 17],
++      [11, 36, 12, 5, 37, 13],
++
++      // 15
++      [5, 109, 87, 1, 110, 88],
++      [5, 65, 41, 5, 66, 42],
++      [5, 54, 24, 7, 55, 25],
++      [11, 36, 12, 7, 37, 13],
++
++      // 16
++      [5, 122, 98, 1, 123, 99],
++      [7, 73, 45, 3, 74, 46],
++      [15, 43, 19, 2, 44, 20],
++      [3, 45, 15, 13, 46, 16],
++
++      // 17
++      [1, 135, 107, 5, 136, 108],
++      [10, 74, 46, 1, 75, 47],
++      [1, 50, 22, 15, 51, 23],
++      [2, 42, 14, 17, 43, 15],
++
++      // 18
++      [5, 150, 120, 1, 151, 121],
++      [9, 69, 43, 4, 70, 44],
++      [17, 50, 22, 1, 51, 23],
++      [2, 42, 14, 19, 43, 15],
++
++      // 19
++      [3, 141, 113, 4, 142, 114],
++      [3, 70, 44, 11, 71, 45],
++      [17, 47, 21, 4, 48, 22],
++      [9, 39, 13, 16, 40, 14],
++
++      // 20
++      [3, 135, 107, 5, 136, 108],
++      [3, 67, 41, 13, 68, 42],
++      [15, 54, 24, 5, 55, 25],
++      [15, 43, 15, 10, 44, 16],
++
++      // 21
++      [4, 144, 116, 4, 145, 117],
++      [17, 68, 42],
++      [17, 50, 22, 6, 51, 23],
++      [19, 46, 16, 6, 47, 17],
++
++      // 22
++      [2, 139, 111, 7, 140, 112],
++      [17, 74, 46],
++      [7, 54, 24, 16, 55, 25],
++      [34, 37, 13],
++
++      // 23
++      [4, 151, 121, 5, 152, 122],
++      [4, 75, 47, 14, 76, 48],
++      [11, 54, 24, 14, 55, 25],
++      [16, 45, 15, 14, 46, 16],
++
++      // 24
++      [6, 147, 117, 4, 148, 118],
++      [6, 73, 45, 14, 74, 46],
++      [11, 54, 24, 16, 55, 25],
++      [30, 46, 16, 2, 47, 17],
++
++      // 25
++      [8, 132, 106, 4, 133, 107],
++      [8, 75, 47, 13, 76, 48],
++      [7, 54, 24, 22, 55, 25],
++      [22, 45, 15, 13, 46, 16],
++
++      // 26
++      [10, 142, 114, 2, 143, 115],
++      [19, 74, 46, 4, 75, 47],
++      [28, 50, 22, 6, 51, 23],
++      [33, 46, 16, 4, 47, 17],
++
++      // 27
++      [8, 152, 122, 4, 153, 123],
++      [22, 73, 45, 3, 74, 46],
++      [8, 53, 23, 26, 54, 24],
++      [12, 45, 15, 28, 46, 16],
++
++      // 28
++      [3, 147, 117, 10, 148, 118],
++      [3, 73, 45, 23, 74, 46],
++      [4, 54, 24, 31, 55, 25],
++      [11, 45, 15, 31, 46, 16],
++
++      // 29
++      [7, 146, 116, 7, 147, 117],
++      [21, 73, 45, 7, 74, 46],
++      [1, 53, 23, 37, 54, 24],
++      [19, 45, 15, 26, 46, 16],
++
++      // 30
++      [5, 145, 115, 10, 146, 116],
++      [19, 75, 47, 10, 76, 48],
++      [15, 54, 24, 25, 55, 25],
++      [23, 45, 15, 25, 46, 16],
++
++      // 31
++      [13, 145, 115, 3, 146, 116],
++      [2, 74, 46, 29, 75, 47],
++      [42, 54, 24, 1, 55, 25],
++      [23, 45, 15, 28, 46, 16],
++
++      // 32
++      [17, 145, 115],
++      [10, 74, 46, 23, 75, 47],
++      [10, 54, 24, 35, 55, 25],
++      [19, 45, 15, 35, 46, 16],
++
++      // 33
++      [17, 145, 115, 1, 146, 116],
++      [14, 74, 46, 21, 75, 47],
++      [29, 54, 24, 19, 55, 25],
++      [11, 45, 15, 46, 46, 16],
++
++      // 34
++      [13, 145, 115, 6, 146, 116],
++      [14, 74, 46, 23, 75, 47],
++      [44, 54, 24, 7, 55, 25],
++      [59, 46, 16, 1, 47, 17],
++
++      // 35
++      [12, 151, 121, 7, 152, 122],
++      [12, 75, 47, 26, 76, 48],
++      [39, 54, 24, 14, 55, 25],
++      [22, 45, 15, 41, 46, 16],
++
++      // 36
++      [6, 151, 121, 14, 152, 122],
++      [6, 75, 47, 34, 76, 48],
++      [46, 54, 24, 10, 55, 25],
++      [2, 45, 15, 64, 46, 16],
++
++      // 37
++      [17, 152, 122, 4, 153, 123],
++      [29, 74, 46, 14, 75, 47],
++      [49, 54, 24, 10, 55, 25],
++      [24, 45, 15, 46, 46, 16],
++
++      // 38
++      [4, 152, 122, 18, 153, 123],
++      [13, 74, 46, 32, 75, 47],
++      [48, 54, 24, 14, 55, 25],
++      [42, 45, 15, 32, 46, 16],
++
++      // 39
++      [20, 147, 117, 4, 148, 118],
++      [40, 75, 47, 7, 76, 48],
++      [43, 54, 24, 22, 55, 25],
++      [10, 45, 15, 67, 46, 16],
++
++      // 40
++      [19, 148, 118, 6, 149, 119],
++      [18, 75, 47, 31, 76, 48],
++      [34, 54, 24, 34, 55, 25],
++      [20, 45, 15, 61, 46, 16]
++    ];
++
++    var qrRSBlock = function(totalCount, dataCount) {
++      var _this = {};
++      _this.totalCount = totalCount;
++      _this.dataCount = dataCount;
++      return _this;
++    };
++
++    var _this = {};
++
++    var getRsBlockTable = function(typeNumber, errorCorrectionLevel) {
++
++      switch(errorCorrectionLevel) {
++      case QRErrorCorrectionLevel.L :
++        return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 0];
++      case QRErrorCorrectionLevel.M :
++        return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 1];
++      case QRErrorCorrectionLevel.Q :
++        return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 2];
++      case QRErrorCorrectionLevel.H :
++        return RS_BLOCK_TABLE[(typeNumber - 1) * 4 + 3];
++      default :
++        return undefined;
++      }
++    };
++
++    _this.getRSBlocks = function(typeNumber, errorCorrectionLevel) {
++
++      var rsBlock = getRsBlockTable(typeNumber, errorCorrectionLevel);
++
++      if (typeof rsBlock == 'undefined') {
++        throw 'bad rs block @ typeNumber:' + typeNumber +
++            '/errorCorrectionLevel:' + errorCorrectionLevel;
++      }
++
++      var length = rsBlock.length / 3;
++
++      var list = [];
++
++      for (var i = 0; i < length; i += 1) {
++
++        var count = rsBlock[i * 3 + 0];
++        var totalCount = rsBlock[i * 3 + 1];
++        var dataCount = rsBlock[i * 3 + 2];
++
++        for (var j = 0; j < count; j += 1) {
++          list.push(qrRSBlock(totalCount, dataCount) );
++        }
++      }
++
++      return list;
++    };
++
++    return _this;
++  }();
++
++  //---------------------------------------------------------------------
++  // qrBitBuffer
++  //---------------------------------------------------------------------
++
++  var qrBitBuffer = function() {
++
++    var _buffer = [];
++    var _length = 0;
++
++    var _this = {};
++
++    _this.getBuffer = function() {
++      return _buffer;
++    };
++
++    _this.getAt = function(index) {
++      var bufIndex = Math.floor(index / 8);
++      return ( (_buffer[bufIndex] >>> (7 - index % 8) ) & 1) == 1;
++    };
++
++    _this.put = function(num, length) {
++      for (var i = 0; i < length; i += 1) {
++        _this.putBit( ( (num >>> (length - i - 1) ) & 1) == 1);
++      }
++    };
++
++    _this.getLengthInBits = function() {
++      return _length;
++    };
++
++    _this.putBit = function(bit) {
++
++      var bufIndex = Math.floor(_length / 8);
++      if (_buffer.length <= bufIndex) {
++        _buffer.push(0);
++      }
++
++      if (bit) {
++        _buffer[bufIndex] |= (0x80 >>> (_length % 8) );
++      }
++
++      _length += 1;
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // qrNumber
++  //---------------------------------------------------------------------
++
++  var qrNumber = function(data) {
++
++    var _mode = QRMode.MODE_NUMBER;
++    var _data = data;
++
++    var _this = {};
++
++    _this.getMode = function() {
++      return _mode;
++    };
++
++    _this.getLength = function(buffer) {
++      return _data.length;
++    };
++
++    _this.write = function(buffer) {
++
++      var data = _data;
++
++      var i = 0;
++
++      while (i + 2 < data.length) {
++        buffer.put(strToNum(data.substring(i, i + 3) ), 10);
++        i += 3;
++      }
++
++      if (i < data.length) {
++        if (data.length - i == 1) {
++          buffer.put(strToNum(data.substring(i, i + 1) ), 4);
++        } else if (data.length - i == 2) {
++          buffer.put(strToNum(data.substring(i, i + 2) ), 7);
++        }
++      }
++    };
++
++    var strToNum = function(s) {
++      var num = 0;
++      for (var i = 0; i < s.length; i += 1) {
++        num = num * 10 + chatToNum(s.charAt(i) );
++      }
++      return num;
++    };
++
++    var chatToNum = function(c) {
++      if ('0' <= c && c <= '9') {
++        return c.charCodeAt(0) - '0'.charCodeAt(0);
++      }
++      throw 'illegal char :' + c;
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // qrAlphaNum
++  //---------------------------------------------------------------------
++
++  var qrAlphaNum = function(data) {
++
++    var _mode = QRMode.MODE_ALPHA_NUM;
++    var _data = data;
++
++    var _this = {};
++
++    _this.getMode = function() {
++      return _mode;
++    };
++
++    _this.getLength = function(buffer) {
++      return _data.length;
++    };
++
++    _this.write = function(buffer) {
++
++      var s = _data;
++
++      var i = 0;
++
++      while (i + 1 < s.length) {
++        buffer.put(
++          getCode(s.charAt(i) ) * 45 +
++          getCode(s.charAt(i + 1) ), 11);
++        i += 2;
++      }
++
++      if (i < s.length) {
++        buffer.put(getCode(s.charAt(i) ), 6);
++      }
++    };
++
++    var getCode = function(c) {
++
++      if ('0' <= c && c <= '9') {
++        return c.charCodeAt(0) - '0'.charCodeAt(0);
++      } else if ('A' <= c && c <= 'Z') {
++        return c.charCodeAt(0) - 'A'.charCodeAt(0) + 10;
++      } else {
++        switch (c) {
++        case ' ' : return 36;
++        case '$' : return 37;
++        case '%' : return 38;
++        case '*' : return 39;
++        case '+' : return 40;
++        case '-' : return 41;
++        case '.' : return 42;
++        case '/' : return 43;
++        case ':' : return 44;
++        default :
++          throw 'illegal char :' + c;
++        }
++      }
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // qr8BitByte
++  //---------------------------------------------------------------------
++
++  var qr8BitByte = function(data) {
++
++    var _mode = QRMode.MODE_8BIT_BYTE;
++    var _data = data;
++    var _bytes = qrcode.stringToBytes(data);
++
++    var _this = {};
++
++    _this.getMode = function() {
++      return _mode;
++    };
++
++    _this.getLength = function(buffer) {
++      return _bytes.length;
++    };
++
++    _this.write = function(buffer) {
++      for (var i = 0; i < _bytes.length; i += 1) {
++        buffer.put(_bytes[i], 8);
++      }
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // qrKanji
++  //---------------------------------------------------------------------
++
++  var qrKanji = function(data) {
++
++    var _mode = QRMode.MODE_KANJI;
++    var _data = data;
++
++    var stringToBytes = qrcode.stringToBytesFuncs['SJIS'];
++    if (!stringToBytes) {
++      throw 'sjis not supported.';
++    }
++    !function(c, code) {
++      // self test for sjis support.
++      var test = stringToBytes(c);
++      if (test.length != 2 || ( (test[0] << 8) | test[1]) != code) {
++        throw 'sjis not supported.';
++      }
++    }('\u53cb', 0x9746);
++
++    var _bytes = stringToBytes(data);
++
++    var _this = {};
++
++    _this.getMode = function() {
++      return _mode;
++    };
++
++    _this.getLength = function(buffer) {
++      return ~~(_bytes.length / 2);
++    };
++
++    _this.write = function(buffer) {
++
++      var data = _bytes;
++
++      var i = 0;
++
++      while (i + 1 < data.length) {
++
++        var c = ( (0xff & data[i]) << 8) | (0xff & data[i + 1]);
++
++        if (0x8140 <= c && c <= 0x9FFC) {
++          c -= 0x8140;
++        } else if (0xE040 <= c && c <= 0xEBBF) {
++          c -= 0xC140;
++        } else {
++          throw 'illegal char at ' + (i + 1) + '/' + c;
++        }
++
++        c = ( (c >>> 8) & 0xff) * 0xC0 + (c & 0xff);
++
++        buffer.put(c, 13);
++
++        i += 2;
++      }
++
++      if (i < data.length) {
++        throw 'illegal char at ' + (i + 1);
++      }
++    };
++
++    return _this;
++  };
++
++  //=====================================================================
++  // GIF Support etc.
++  //
++
++  //---------------------------------------------------------------------
++  // byteArrayOutputStream
++  //---------------------------------------------------------------------
++
++  var byteArrayOutputStream = function() {
++
++    var _bytes = [];
++
++    var _this = {};
++
++    _this.writeByte = function(b) {
++      _bytes.push(b & 0xff);
++    };
++
++    _this.writeShort = function(i) {
++      _this.writeByte(i);
++      _this.writeByte(i >>> 8);
++    };
++
++    _this.writeBytes = function(b, off, len) {
++      off = off || 0;
++      len = len || b.length;
++      for (var i = 0; i < len; i += 1) {
++        _this.writeByte(b[i + off]);
++      }
++    };
++
++    _this.writeString = function(s) {
++      for (var i = 0; i < s.length; i += 1) {
++        _this.writeByte(s.charCodeAt(i) );
++      }
++    };
++
++    _this.toByteArray = function() {
++      return _bytes;
++    };
++
++    _this.toString = function() {
++      var s = '';
++      s += '[';
++      for (var i = 0; i < _bytes.length; i += 1) {
++        if (i > 0) {
++          s += ',';
++        }
++        s += _bytes[i];
++      }
++      s += ']';
++      return s;
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // base64EncodeOutputStream
++  //---------------------------------------------------------------------
++
++  var base64EncodeOutputStream = function() {
++
++    var _buffer = 0;
++    var _buflen = 0;
++    var _length = 0;
++    var _base64 = '';
++
++    var _this = {};
++
++    var writeEncoded = function(b) {
++      _base64 += String.fromCharCode(encode(b & 0x3f) );
++    };
++
++    var encode = function(n) {
++      if (n < 0) {
++        // error.
++      } else if (n < 26) {
++        return 0x41 + n;
++      } else if (n < 52) {
++        return 0x61 + (n - 26);
++      } else if (n < 62) {
++        return 0x30 + (n - 52);
++      } else if (n == 62) {
++        return 0x2b;
++      } else if (n == 63) {
++        return 0x2f;
++      }
++      throw 'n:' + n;
++    };
++
++    _this.writeByte = function(n) {
++
++      _buffer = (_buffer << 8) | (n & 0xff);
++      _buflen += 8;
++      _length += 1;
++
++      while (_buflen >= 6) {
++        writeEncoded(_buffer >>> (_buflen - 6) );
++        _buflen -= 6;
++      }
++    };
++
++    _this.flush = function() {
++
++      if (_buflen > 0) {
++        writeEncoded(_buffer << (6 - _buflen) );
++        _buffer = 0;
++        _buflen = 0;
++      }
++
++      if (_length % 3 != 0) {
++        // padding
++        var padlen = 3 - _length % 3;
++        for (var i = 0; i < padlen; i += 1) {
++          _base64 += '=';
++        }
++      }
++    };
++
++    _this.toString = function() {
++      return _base64;
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // base64DecodeInputStream
++  //---------------------------------------------------------------------
++
++  var base64DecodeInputStream = function(str) {
++
++    var _str = str;
++    var _pos = 0;
++    var _buffer = 0;
++    var _buflen = 0;
++
++    var _this = {};
++
++    _this.read = function() {
++
++      while (_buflen < 8) {
++
++        if (_pos >= _str.length) {
++          if (_buflen == 0) {
++            return -1;
++          }
++          throw 'unexpected end of file./' + _buflen;
++        }
++
++        var c = _str.charAt(_pos);
++        _pos += 1;
++
++        if (c == '=') {
++          _buflen = 0;
++          return -1;
++        } else if (c.match(/^\s$/) ) {
++          // ignore if whitespace.
++          continue;
++        }
++
++        _buffer = (_buffer << 6) | decode(c.charCodeAt(0) );
++        _buflen += 6;
++      }
++
++      var n = (_buffer >>> (_buflen - 8) ) & 0xff;
++      _buflen -= 8;
++      return n;
++    };
++
++    var decode = function(c) {
++      if (0x41 <= c && c <= 0x5a) {
++        return c - 0x41;
++      } else if (0x61 <= c && c <= 0x7a) {
++        return c - 0x61 + 26;
++      } else if (0x30 <= c && c <= 0x39) {
++        return c - 0x30 + 52;
++      } else if (c == 0x2b) {
++        return 62;
++      } else if (c == 0x2f) {
++        return 63;
++      } else {
++        throw 'c:' + c;
++      }
++    };
++
++    return _this;
++  };
++
++  //---------------------------------------------------------------------
++  // gifImage (B/W)
++  //---------------------------------------------------------------------
++
++  var gifImage = function(width, height) {
++
++    var _width = width;
++    var _height = height;
++    var _data = new Array(width * height);
++
++    var _this = {};
++
++    _this.setPixel = function(x, y, pixel) {
++      _data[y * _width + x] = pixel;
++    };
++
++    _this.write = function(out) {
++
++      //---------------------------------
++      // GIF Signature
++
++      out.writeString('GIF87a');
++
++      //---------------------------------
++      // Screen Descriptor
++
++      out.writeShort(_width);
++      out.writeShort(_height);
++
++      out.writeByte(0x80); // 2bit
++      out.writeByte(0);
++      out.writeByte(0);
++
++      //---------------------------------
++      // Global Color Map
++
++      // black
++      out.writeByte(0x00);
++      out.writeByte(0x00);
++      out.writeByte(0x00);
++
++      // white
++      out.writeByte(0xff);
++      out.writeByte(0xff);
++      out.writeByte(0xff);
++
++      //---------------------------------
++      // Image Descriptor
++
++      out.writeString(',');
++      out.writeShort(0);
++      out.writeShort(0);
++      out.writeShort(_width);
++      out.writeShort(_height);
++      out.writeByte(0);
++
++      //---------------------------------
++      // Local Color Map
++
++      //---------------------------------
++      // Raster Data
++
++      var lzwMinCodeSize = 2;
++      var raster = getLZWRaster(lzwMinCodeSize);
++
++      out.writeByte(lzwMinCodeSize);
++
++      var offset = 0;
++
++      while (raster.length - offset > 255) {
++        out.writeByte(255);
++        out.writeBytes(raster, offset, 255);
++        offset += 255;
++      }
++
++      out.writeByte(raster.length - offset);
++      out.writeBytes(raster, offset, raster.length - offset);
++      out.writeByte(0x00);
++
++      //---------------------------------
++      // GIF Terminator
++      out.writeString(';');
++    };
++
++    var bitOutputStream = function(out) {
++
++      var _out = out;
++      var _bitLength = 0;
++      var _bitBuffer = 0;
++
++      var _this = {};
++
++      _this.write = function(data, length) {
++
++        if ( (data >>> length) != 0) {
++          throw 'length over';
++        }
++
++        while (_bitLength + length >= 8) {
++          _out.writeByte(0xff & ( (data << _bitLength) | _bitBuffer) );
++          length -= (8 - _bitLength);
++          data >>>= (8 - _bitLength);
++          _bitBuffer = 0;
++          _bitLength = 0;
++        }
++
++        _bitBuffer = (data << _bitLength) | _bitBuffer;
++        _bitLength = _bitLength + length;
++      };
++
++      _this.flush = function() {
++        if (_bitLength > 0) {
++          _out.writeByte(_bitBuffer);
++        }
++      };
++
++      return _this;
++    };
++
++    var getLZWRaster = function(lzwMinCodeSize) {
++
++      var clearCode = 1 << lzwMinCodeSize;
++      var endCode = (1 << lzwMinCodeSize) + 1;
++      var bitLength = lzwMinCodeSize + 1;
++
++      // Setup LZWTable
++      var table = lzwTable();
++
++      for (var i = 0; i < clearCode; i += 1) {
++        table.add(String.fromCharCode(i) );
++      }
++      table.add(String.fromCharCode(clearCode) );
++      table.add(String.fromCharCode(endCode) );
++
++      var byteOut = byteArrayOutputStream();
++      var bitOut = bitOutputStream(byteOut);
++
++      // clear code
++      bitOut.write(clearCode, bitLength);
++
++      var dataIndex = 0;
++
++      var s = String.fromCharCode(_data[dataIndex]);
++      dataIndex += 1;
++
++      while (dataIndex < _data.length) {
++
++        var c = String.fromCharCode(_data[dataIndex]);
++        dataIndex += 1;
++
++        if (table.contains(s + c) ) {
++
++          s = s + c;
++
++        } else {
++
++          bitOut.write(table.indexOf(s), bitLength);
++
++          if (table.size() < 0xfff) {
++
++            if (table.size() == (1 << bitLength) ) {
++              bitLength += 1;
++            }
++
++            table.add(s + c);
++          }
++
++          s = c;
++        }
++      }
++
++      bitOut.write(table.indexOf(s), bitLength);
++
++      // end code
++      bitOut.write(endCode, bitLength);
++
++      bitOut.flush();
++
++      return byteOut.toByteArray();
++    };
++
++    var lzwTable = function() {
++
++      var _map = {};
++      var _size = 0;
++
++      var _this = {};
++
++      _this.add = function(key) {
++        if (_this.contains(key) ) {
++          throw 'dup key:' + key;
++        }
++        _map[key] = _size;
++        _size += 1;
++      };
++
++      _this.size = function() {
++        return _size;
++      };
++
++      _this.indexOf = function(key) {
++        return _map[key];
++      };
++
++      _this.contains = function(key) {
++        return typeof _map[key] != 'undefined';
++      };
++
++      return _this;
++    };
++
++    return _this;
++  };
++
++  var createDataURL = function(width, height, getPixel) {
++    var gif = gifImage(width, height);
++    for (var y = 0; y < height; y += 1) {
++      for (var x = 0; x < width; x += 1) {
++        gif.setPixel(x, y, getPixel(x, y) );
++      }
++    }
++
++    var b = byteArrayOutputStream();
++    gif.write(b);
++
++    var base64 = base64EncodeOutputStream();
++    var bytes = b.toByteArray();
++    for (var i = 0; i < bytes.length; i += 1) {
++      base64.writeByte(bytes[i]);
++    }
++    base64.flush();
++
++    return 'data:image/gif;base64,' + base64;
++  };
++
++  //---------------------------------------------------------------------
++  // returns qrcode function.
++
++  return qrcode;
++}();
++
++// multibyte support
++!function() {
++
++  qrcode.stringToBytesFuncs['UTF-8'] = function(s) {
++    // http://stackoverflow.com/questions/18729405/how-to-convert-utf8-string-to-byte-array
++    function toUTF8Array(str) {
++      var utf8 = [];
++      for (var i=0; i < str.length; i++) {
++        var charcode = str.charCodeAt(i);
++        if (charcode < 0x80) utf8.push(charcode);
++        else if (charcode < 0x800) {
++          utf8.push(0xc0 | (charcode >> 6),
++              0x80 | (charcode & 0x3f));
++        }
++        else if (charcode < 0xd800 || charcode >= 0xe000) {
++          utf8.push(0xe0 | (charcode >> 12),
++              0x80 | ((charcode>>6) & 0x3f),
++              0x80 | (charcode & 0x3f));
++        }
++        // surrogate pair
++        else {
++          i++;
++          // UTF-16 encodes 0x10000-0x10FFFF by
++          // subtracting 0x10000 and splitting the
++          // 20 bits of 0x0-0xFFFFF into two halves
++          charcode = 0x10000 + (((charcode & 0x3ff)<<10)
++            | (str.charCodeAt(i) & 0x3ff));
++          utf8.push(0xf0 | (charcode >>18),
++              0x80 | ((charcode>>12) & 0x3f),
++              0x80 | ((charcode>>6) & 0x3f),
++              0x80 | (charcode & 0x3f));
++        }
++      }
++      return utf8;
++    }
++    return toUTF8Array(s);
++  };
++
++}();
++
++(function (factory) {
++  if (typeof define === 'function' && define.amd) {
++      define([], factory);
++  } else if (typeof exports === 'object') {
++      module.exports = factory();
++  }
++}(function () {
++    return qrcode;
++}));
+diff --git a/package.json b/package.json
+index f68f566..0ddd0d8 100644
+--- a/package.json
++++ b/package.json
+@@ -6,7 +6,7 @@
+   "type": "module",
+   "scripts": {
+     "start": "python3 -m http.server 8000",
+-    "test": "node --test tests/logic.test.js"
++    "test": "node --test tests/logic.test.js tests/upi.test.js"
+   },
+   "engines": {
+     "node": ">=18"
+diff --git a/tests/upi.test.js b/tests/upi.test.js
+new file mode 100644
+index 0000000..f5c0267
+--- /dev/null
++++ b/tests/upi.test.js
+@@ -0,0 +1,162 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import vm from 'node:vm';
++import * as U from '../js/upi.js';
++
++const pending = (day, createdDate, ref = U.makePaymentRef(day, () => 0.5)) => ({
++  ref, day, amount: day, status: 'pending', createdDate, createdAt: `${createdDate}T10:00:00.000Z`,
++});
++const credit = (date, amount, description) => ({
++  date, amount, description, fingerprint: `${date}|${amount}|${U.normalizeForMatch(description)}|1`,
++});
++
++test('payment references are bank-safe, unique per day and contain the day number', () => {
++  const ref = U.makePaymentRef(200, () => 0.99);
++  assert.match(ref, /^365D200[A-Z0-9]{6}$/);
++  assert.equal(U.makePaymentRef(200, () => 0.01), '365D200' + 'AAAAAA');
++  assert.equal(U.makePaymentRef(7, () => 0.5).length, 11); // 365D7 + 6 characters
++});
++
++test('UPI IDs are validated', () => {
++  assert.equal(U.isValidUpiId('siddharth@okaxis'), true);
++  assert.equal(U.isValidUpiId('name.surname-1@ybl'), true);
++  assert.equal(U.isValidUpiId('no-at-sign'), false);
++  assert.equal(U.isValidUpiId('a@'), false);
++  assert.equal(U.isValidUpiId(''), false);
++});
++
++test('UPI link carries the amount, payee, currency and reference, and is encoded', () => {
++  const link = U.buildUpiLink({
++    vpa: 'me@okaxis', name: 'Sid Sharma', amount: 200, ref: '365D200ABCDEF', note: 'Savings Day 200',
++  });
++  assert.ok(link.startsWith('upi://pay?pa=me%40okaxis'));
++  assert.ok(link.includes('pn=Sid%20Sharma'));
++  assert.ok(link.includes('am=200'));
++  assert.ok(link.includes('cu=INR'));
++  assert.ok(link.includes('tr=365D200ABCDEF'));
++  assert.ok(!/\s/.test(link), 'no raw spaces in a deep link');
++});
++
++test('amount parsing accepts Indian formatting and rejects non-whole or zero amounts', () => {
++  assert.equal(U.parseAmount('₹1,200'), 1200);
++  assert.equal(U.parseAmount('200.00'), 200);
++  assert.equal(U.parseAmount('0'), NaN);
++  assert.equal(U.parseAmount('-5'), NaN);
++  assert.equal(U.parseAmount(''), NaN);
++  assert.equal(U.parseAmount('12.345'), NaN);
++});
++
++test('statement dates from common Indian bank formats become YYYY-MM-DD', () => {
++  assert.equal(U.parseStatementDate('05/02/2026'), '2026-02-05');
++  assert.equal(U.parseStatementDate('05-02-26'), '2026-02-05');
++  assert.equal(U.parseStatementDate('05-Feb-2026'), '2026-02-05');
++  assert.equal(U.parseStatementDate('05 Feb 2026'), '2026-02-05');
++  assert.equal(U.parseStatementDate('2026-02-05'), '2026-02-05');
++  assert.equal(U.parseStatementDate('31/02/2026'), null);
++  assert.equal(U.parseStatementDate('not a date'), null);
++});
++
++test('CSV parser handles quoted commas, escaped quotes, CRLF and BOM', () => {
++  const rows = U.parseCsv('\ufeffDate,Narration,Credit\r\n05/02/2026,"UPI/365D200ABC, Sid ""x""",200\r\n');
++  assert.deepEqual(rows[0], ['Date', 'Narration', 'Credit']);
++  assert.equal(rows[1][1], 'UPI/365D200ABC, Sid "x"');
++  assert.equal(rows[1][2], '200');
++  assert.equal(rows.length, 2);
++});
++
++test('column detection finds date, narration and credit, and never picks the debit column', () => {
++  const found = U.detectColumns(['Txn Date', 'Narration', 'Withdrawal Amt', 'Deposit Amt', 'Balance']);
++  assert.equal(found.date, 0);
++  assert.equal(found.description, 1);
++  assert.equal(found.credit, 3);
++});
++
++test('statement parsing keeps only credits and fingerprints repeated identical lines separately', () => {
++  const rows = [
++    ['Date', 'Narration', 'Credit'],
++    ['05/02/2026', 'UPI/SALARY', '200'],
++    ['05/02/2026', 'UPI/SALARY', '200'],
++    ['06/02/2026', 'ATM WITHDRAWAL', ''],
++    ['07/02/2026', 'INTEREST', '4.50'],
++  ];
++  const parsed = U.parseStatement(rows, { date: 0, description: 1, credit: 2 });
++  assert.equal(parsed.credits.length, 2, 'the 200 line appears twice, and the 4.50 line is not a whole amount');
++  assert.notEqual(parsed.credits[0].fingerprint, parsed.credits[1].fingerprint);
++  assert.equal(parsed.skipped, 2);
++});
++
++test('a strong match needs the reference in the narration and an identical amount', () => {
++  const p = pending(200, '2026-02-01');
++  const cr = credit('2026-02-05', 200, `UPI/CR/${p.ref}/SID`);
++  const out = U.suggestMatches([p], [cr]);
++  assert.equal(out.length, 1);
++  assert.equal(out[0].strength, 'strong');
++});
++
++test('a credit dated before the payment was created is never suggested', () => {
++  const p = pending(200, '2026-02-10');
++  const cr = credit('2026-02-05', 200, `UPI/${p.ref}`);
++  assert.equal(U.suggestMatches([p], [cr]).length, 0);
++});
++
++test('amount must match exactly', () => {
++  const p = pending(200, '2026-02-01');
++  assert.equal(U.suggestMatches([p], [credit('2026-02-05', 201, `UPI/${p.ref}`)]).length, 0);
++});
++
++test('an unambiguous weak match is suggested, but never when two payments could claim one credit', () => {
++  const a = pending(200, '2026-02-01', '365D200AAAAAA');
++  const b = pending(200, '2026-02-01', '365D200BBBBBB');
++  const onlyA = U.suggestMatches([a], [credit('2026-02-05', 200, 'UPI/SOMEONE')]);
++  assert.equal(onlyA.length, 1);
++  assert.equal(onlyA[0].strength, 'weak');
++
++  const ambiguous = U.suggestMatches([a, b], [credit('2026-02-05', 200, 'UPI/SOMEONE')]);
++  assert.equal(ambiguous.length, 0, 'two payments of 200 compete for one credit, so no guess');
++});
++
++test('a credit already used for a deposit is never suggested again (idempotent re-import)', () => {
++  const p = pending(200, '2026-02-01');
++  const cr = credit('2026-02-05', 200, `UPI/${p.ref}`);
++  assert.equal(U.suggestMatches([p], [cr], new Set([cr.fingerprint])).length, 0);
++});
++
++test('each credit and each payment is used at most once across suggestions', () => {
++  const a = pending(100, '2026-02-01', '365D100AAAAAA');
++  const b = pending(100, '2026-02-01', '365D100BBBBBB');
++  const credits = [
++    credit('2026-02-05', 100, 'UPI/365D100AAAAAA'),
++    credit('2026-02-06', 100, 'UPI/365D100BBBBBB'),
++  ];
++  const out = U.suggestMatches([a, b], credits);
++  assert.equal(out.length, 2);
++  assert.equal(new Set(out.map((s) => s.credit.fingerprint)).size, 2);
++  assert.equal(new Set(out.map((s) => s.payment.ref)).size, 2);
++});
++
++test('payments that are not pending are ignored', () => {
++  const p = { ...pending(200, '2026-02-01'), status: 'matched' };
++  assert.equal(U.suggestMatches([p], [credit('2026-02-05', 200, `UPI/${p.ref}`)]).length, 0);
++});
++
++test('backup payments are validated: reference, amount equals day, known status', () => {
++  const good = { ...pending(200, '2026-02-01'), status: 'matched' };
++  assert.equal(U.validatePayments([good]).ok, true);
++  assert.equal(U.validatePayments([{ ...good, amount: 999 }]).ok, false);
++  assert.equal(U.validatePayments([{ ...good, status: 'paid?' }]).ok, false);
++  assert.equal(U.validatePayments([{ ...good, ref: 'bad ref' }]).ok, false);
++  assert.equal(U.validatePayments(undefined).ok, true, 'older backups have no payments list');
++});
++
++test('the vendored QR library produces an SVG for a UPI link', () => {
++  const src = fs.readFileSync(new URL('../js/vendor/qrcode.js', import.meta.url), 'utf8');
++  const sandbox = { window: {} };
++  vm.createContext(sandbox);
++  vm.runInContext(`${src}\n;this.qrcode = qrcode;`, sandbox);
++  const qr = sandbox.qrcode(0, 'M');
++  qr.addData(U.buildUpiLink({ vpa: 'me@okaxis', name: 'Sid', amount: 200, ref: '365D200ABCDEF', note: 'x' }));
++  qr.make();
++  const svg = qr.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
++  assert.match(svg, /^<svg/);
++});
