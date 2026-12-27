@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="365 Days, My Savings Challenge: save ₹66,795 by completing 365 deposits at your own pace.">
+  <meta name="color-scheme" content="light dark">
+  <title>365 Days, My Savings Challenge</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E💚%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">💚</span>
+        <div><strong>365 Days</strong><small>My Savings Challenge</small></div>
+      </div>
+      <nav>
+        <a href="#dashboard" data-nav="dashboard"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-long">Dashboard</span><span class="nav-short">Home</span></a>
+        <a href="#pending" data-nav="pending"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-long">Pending Days</span><span class="nav-short">Pending</span><span class="badge" id="nav-pending">365</span></a>
+        <a href="#completed" data-nav="completed"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-long">Completed Deposits</span><span class="nav-short">Completed</span><span class="badge" id="nav-completed">0</span></a>
+        <a href="#stats" data-nav="stats"><span class="nav-icon" aria-hidden="true">◔</span><span class="nav-long">Statistics</span><span class="nav-short">Stats</span></a>
+        <a href="#settings" data-nav="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-long">Settings</span><span class="nav-short">Settings</span></a>
+      </nav>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <div class="mobile-brand"><span aria-hidden="true">💚</span> <strong id="mobile-title">Dashboard</strong></div>
+        <button class="btn ghost small" id="theme-toggle" type="button" aria-label="Toggle light and dark theme">Theme</button>
+      </header>
+
+      <main id="main" class="content" tabindex="-1">
+
+        <!-- DASHBOARD -->
+        <section id="view-dashboard" class="view" aria-labelledby="h-dashboard">
+          <header class="view-head">
+            <h1 id="h-dashboard">Dashboard</h1>
+            <p class="muted">Save at your own pace. Every deposit counts.</p>
+          </header>
+
+          <div class="banner success" id="completion-banner" hidden>
+            <div>
+              <strong>Challenge complete! 🎉</strong>
+              <p>You saved ₹66,795. Final deposit: <span id="completion-date"></span>.</p>
+            </div>
+            <button class="btn" id="completion-report" type="button">Download final report</button>
+          </div>
+
+          <div class="banner warn" id="backup-banner" hidden>
+            <div>
+              <strong>Back up your data</strong>
+              <p>Browser storage can be cleared. Download a backup regularly.</p>
+            </div>
+            <button class="btn" id="backup-now" type="button">Export backup</button>
+          </div>
+
+          <div class="card hero">
+            <div class="ring-wrap">
+              <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="ring-track" cx="60" cy="60" r="52"/>
+                <circle class="ring-fill" id="ring-fill" cx="60" cy="60" r="52"/>
+              </svg>
+              <div class="ring-label">
+                <span id="dash-percent">0.0%</span>
+                <small>complete</small>
+              </div>
+            </div>
+            <div class="hero-text">
+              <p class="eyebrow">Savings goal</p>
+              <p class="hero-goal" id="dash-goal">₹66,795</p>
+              <p class="message" id="dash-message" aria-live="polite"></p>
+              <div class="hero-actions">
+                <button class="btn" id="dash-random" type="button">Pick a random day</button>
+                <a class="btn ghost" href="#pending">Browse pending days</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="stat-grid">
+            <div class="card stat"><span class="label">Total deposited</span><strong id="dash-total">₹0</strong></div>
+            <div class="card stat"><span class="label">Remaining</span><strong id="dash-remaining">₹66,795</strong></div>
+            <div class="card stat"><span class="label">Completed days</span><strong id="dash-completed">0</strong></div>
+            <div class="card stat"><span class="label">Pending days</span><strong id="dash-pending">365</strong></div>
+            <div class="card stat"><span class="label">Average deposit</span><strong id="dash-average">₹0</strong></div>
+          </div>
+        </section>
+
+        <!-- PENDING -->
+        <section id="view-pending" class="view" aria-labelledby="h-pending" hidden>
+          <header class="view-head">
+            <h1 id="h-pending">Pending Days</h1>
+            <p class="muted">Completed days leave this list automatically.</p>
+          </header>
+
+          <div class="stat-grid two">
+            <div class="card stat"><span class="label">Pending days</span><strong id="pending-count">365</strong></div>
+            <div class="card stat"><span class="label">Value of pending days</span><strong id="pending-value">₹66,795</strong></div>
+          </div>
+
+          <div class="toolbar">
+            <input type="search" id="pending-search" inputmode="numeric" placeholder="Search day number" aria-label="Search by day number">
+            <select id="pending-sort" aria-label="Sort order">
+              <option value="asc">Lowest to highest</option>
+              <option value="desc">Highest to lowest</option>
+            </select>
+            <div class="range" role="group" aria-label="Amount range">
+              <input type="number" id="pending-min" min="1" max="365" placeholder="From ₹" aria-label="Minimum amount">
+              <span aria-hidden="true">–</span>
+              <input type="number" id="pending-max" min="1" max="365" placeholder="To ₹" aria-label="Maximum amount">
+            </div>
+            <button class="btn" id="pending-random" type="button">Pick a random day</button>
+          </div>
+
+          <p class="muted" id="pending-shown"></p>
+          <div class="tile-grid" id="pending-grid"></div>
+          <p class="empty" id="pending-empty" hidden></p>
+        </section>
+
+        <!-- COMPLETED -->
+        <section id="view-completed" class="view" aria-labelledby="h-completed" hidden>
+          <header class="view-head">
+            <h1 id="h-completed">Completed Deposits</h1>
+            <p class="muted" id="completed-count"></p>
+          </header>
+
+          <div class="toolbar">
+            <input type="search" id="completed-search" placeholder="Search day or note" aria-label="Search completed deposits">
+            <select id="completed-sort" aria-label="Sort completed deposits">
+              <option value="day-asc">Day: low to high</option>
+              <option value="day-desc">Day: high to low</option>
+              <option value="amount-asc">Amount: low to high</option>
+              <option value="amount-desc">Amount: high to low</option>
+              <option value="date-desc">Deposit date: newest first</option>
+              <option value="date-asc">Deposit date: oldest first</option>
+            </select>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Day</th>
+                  <th scope="col">Amount</th>
+                  <th scope="col">Deposit date</th>
+                  <th scope="col" class="hide-sm">Recorded</th>
+                  <th scope="col" class="hide-sm">Note</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="completed-body"></tbody>
+            </table>
+          </div>
+          <p class="empty" id="completed-empty" hidden></p>
+
+          <details class="undo-log" id="undo-log">
+            <summary>Undo log (0)</summary>
+            <ul id="undo-log-list"></ul>
+          </details>
+        </section>
+
+        <!-- STATISTICS -->
+        <section id="view-stats" class="view" aria-labelledby="h-stats" hidden>
+          <header class="view-head">
+            <h1 id="h-stats">Statistics</h1>
+          </header>
+
+          <div class="stat-grid">
+            <div class="card stat"><span class="label">Total saved</span><strong id="st-total">₹0</strong></div>
+            <div class="card stat"><span class="label">Remaining</span><strong id="st-remaining">₹66,795</strong></div>
+            <div class="card stat"><span class="label">Completed days</span><strong id="st-completed">0</strong></div>
+            <div class="card stat"><span class="label">Pending days</span><strong id="st-pending">365</strong></div>
+            <div class="card stat"><span class="label">Highest deposit</span><strong id="st-highest">—</strong></div>
+            <div class="card stat"><span class="label">Lowest deposit</span><strong id="st-lowest">—</strong></div>
+            <div class="card stat"><span class="label">Number of deposits</span><strong id="st-count">0</strong></div>
+            <div class="card stat"><span class="label">Average deposit</span><strong id="st-average">₹0</strong></div>
+            <div class="card stat"><span class="label">Completion</span><strong id="st-percent">0.0%</strong></div>
+          </div>
+
+          <div class="chart-grid">
+            <div class="card">
+              <h2>Completed vs pending</h2>
+              <div class="donut" id="donut" role="img" aria-label="Completed versus pending share">
+                <div class="donut-hole"><strong id="donut-pct">0%</strong><small>completed</small></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Savings progress</h2>
+              <svg class="chart-svg" id="line-chart" role="img" aria-label="Cumulative savings over time"></svg>
+              <p class="empty" id="line-empty">Complete at least two days to see your progress curve.</p>
+            </div>
+
+            <div class="card">
+              <h2>Deposit history</h2>
+              <svg class="chart-svg" id="scatter-chart" role="img" aria-label="Deposit amounts plotted by date"></svg>
+              <p class="empty" id="scatter-empty" hidden>No deposits yet.</p>
+            </div>
+
+            <div class="card">
+              <div class="row-between">
+                <h2>Deposits by month</h2>
+                <select id="stats-year" aria-label="Year"></select>
+              </div>
+              <div class="bars" id="month-bars"></div>
+              <ul class="month-list" id="month-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section id="view-settings" class="view" aria-labelledby="h-settings" hidden>
+          <header class="view-head">
+            <h1 id="h-settings">Settings</h1>
+          </header>
+
+          <div class="card settings-card">
+            <h2>Your data</h2>
+            <p id="settings-count" class="muted"></p>
+            <p class="muted">Last backup: <span id="settings-last-backup">Never</span></p>
+            <p class="muted small">Data is stored only in this browser. Export backups regularly.</p>
+            <div class="button-row">
+              <button class="btn" id="export-json" type="button">Export backup (JSON)</button>
+              <button class="btn ghost" id="export-csv" type="button">Export deposits (CSV)</button>
+              <button class="btn ghost" id="export-report" type="button">Download report</button>
+              <label class="btn ghost file-btn">Import backup
+                <input type="file" id="import-file" accept="application/json,.json" hidden>
+              </label>
+            </div>
+            <div class="import-status" id="import-status" hidden></div>
+          </div>
+
+          <div class="card settings-card danger-zone">
+            <h2>Reset challenge</h2>
+            <p class="muted">Deletes all deposits on this device. Export a backup first if you want to keep them.</p>
+            <button class="btn danger" id="reset-open" type="button">Reset challenge</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Deposit / random pick dialog -->
+  <dialog id="deposit-dialog" aria-labelledby="deposit-title">
+    <form id="deposit-form" class="dialog-body">
+      <h2 id="deposit-title">Complete a savings day</h2>
+      <div class="deposit-summary">
+        <div><span class="label">Savings day</span><strong id="deposit-day"></strong></div>
+        <div><span class="label">Amount</span><strong id="deposit-amount"></strong></div>
+      </div>
+      <label>Deposit date
+        <input type="date" id="deposit-date" required>
+      </label>
+      <label>Note <span class="muted small">(optional, 140 characters)</span>
+        <input type="text" id="deposit-note" maxlength="140" autocomplete="off">
+      </label>
+      <p class="error" id="deposit-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="deposit-reroll" type="button" hidden>Pick another</button>
+        <button class="btn ghost" id="deposit-cancel" type="button">Cancel</button>
+        <button class="btn" type="submit">Mark as deposited</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generic confirmation dialog -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog" class="dialog-body">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-message"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel" type="submit">Cancel</button>
+        <button class="btn" id="confirm-ok" value="confirm" type="submit">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Deposit details dialog -->
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <div class="dialog-body">
+      <h2 id="detail-title">Deposit details</h2>
+      <div id="detail-body"></div>
+      <div class="dialog-actions">
+        <button class="btn ghost danger-text" id="detail-undo" type="button">Undo deposit</button>
+        <button class="btn" id="detail-close" type="button">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Reset dialog -->
+  <dialog id="reset-dialog" aria-labelledby="reset-title">
+    <form id="reset-form" class="dialog-body">
+      <h2 id="reset-title">Reset the entire challenge?</h2>
+      <p>This permanently deletes every deposit and the undo log on this device. This cannot be undone.</p>
+      <label>Type <strong>RESET</strong> to confirm
+        <input type="text" id="reset-input" autocomplete="off" aria-describedby="reset-error">
+      </label>
+      <p class="error" id="reset-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="reset-export" type="button">Export backup first</button>
+        <button class="btn ghost" id="reset-cancel" type="button">Cancel</button>
+        <button class="btn danger" type="submit">Reset everything</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>
