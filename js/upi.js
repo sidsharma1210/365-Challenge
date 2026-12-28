@@ -30,19 +30,44 @@ export function normalizeForMatch(text) {
 }
 
 /**
- * Builds a UPI deep link. Amount is whole rupees, which is all savings days use.
- * Works in Android UPI apps and QR scanners.
+ * The payment parameters every UPI link shares. Amount is whole rupees, which is all
+ * savings days use. Each value is URL-encoded, so spaces and symbols are safe.
  */
-export function buildUpiLink({ vpa, name, amount, ref, note }) {
+export function buildUpiQuery({ vpa, name, amount, ref, note }) {
   const enc = (v) => encodeURIComponent(String(v));
   return [
-    `upi://pay?pa=${enc(vpa)}`,
+    `pa=${enc(vpa)}`,
     `pn=${enc(name)}`,
     `am=${enc(amount)}`,
     'cu=INR',
     `tn=${enc(note)}`,
     `tr=${enc(ref)}`,
   ].join('&');
+}
+
+/** Generic UPI deep link. Android shows the installed UPI apps to choose from. */
+export function buildUpiLink(params) {
+  return `upi://pay?${buildUpiQuery(params)}`;
+}
+
+/**
+ * UPI apps the user can open directly. Each scheme is the app's own payment deep link.
+ * The browser cannot tell which apps are installed. If the chosen app is missing, nothing
+ * opens, so the UI always offers "Any UPI app" as well. Verify these on a real phone.
+ */
+export const UPI_APPS = [
+  { id: 'gpay', label: 'Google Pay', scheme: 'tez://upi/pay' },
+  { id: 'phonepe', label: 'PhonePe', scheme: 'phonepe://pay' },
+  { id: 'paytm', label: 'Paytm', scheme: 'paytmmp://pay' },
+  { id: 'bhim', label: 'BHIM', scheme: 'bhim://pay' },
+  { id: 'any', label: 'Any UPI app', scheme: 'upi://pay' },
+];
+
+/** Deep link for one app from UPI_APPS, or null for an unknown app id. */
+export function buildAppLink(appId, params) {
+  const app = UPI_APPS.find((a) => a.id === appId);
+  if (!app) return null;
+  return `${app.scheme}?${buildUpiQuery(params)}`;
 }
 
 /** Rejects anything that is not a plain positive whole-rupee amount. */

@@ -3,10 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="365 Days, My Savings Challenge: save ₹66,795 by completing 365 deposits at your own pace.">
+  <meta name="description" content="365 Challenge: save ₹66,795 by completing 365 deposits at your own pace. Works offline and installs like an app.">
   <meta name="color-scheme" content="light dark">
-  <title>365 Days, My Savings Challenge</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E💚%3C/text%3E%3C/svg%3E">
+  <meta name="theme-color" content="#047857">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="365 Challenge">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>365 Challenge</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="css/styles.css">
   <script src="js/vendor/qrcode.js"></script>
   <script type="module" src="js/app.js"></script>
@@ -17,22 +25,22 @@
   <div class="app-shell">
     <aside class="sidebar" aria-label="Primary navigation">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">💚</span>
-        <div><strong>365 Days</strong><small>My Savings Challenge</small></div>
+        <img class="brand-mark" src="icons/icon-192.png" alt="" width="36" height="36">
+        <div><strong>365 Challenge</strong><small>Savings tracker</small></div>
       </div>
       <nav>
-        <a href="#dashboard" data-nav="dashboard"><span class="nav-icon" aria-hidden="true">◎</span><span class="nav-long">Dashboard</span><span class="nav-short">Home</span></a>
-        <a href="#pending" data-nav="pending"><span class="nav-icon" aria-hidden="true">▦</span><span class="nav-long">Pending Days</span><span class="nav-short">Pending</span><span class="badge" id="nav-pending">365</span></a>
-        <a href="#payments" data-nav="payments"><span class="nav-icon" aria-hidden="true">₹</span><span class="nav-long">Payment History</span><span class="nav-short">Payments</span></a>
-        <a href="#completed" data-nav="completed"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-long">Completed Deposits</span><span class="nav-short">Completed</span><span class="badge" id="nav-completed">0</span></a>
-        <a href="#stats" data-nav="stats"><span class="nav-icon" aria-hidden="true">◔</span><span class="nav-long">Statistics</span><span class="nav-short">Stats</span></a>
-        <a href="#settings" data-nav="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-long">Settings</span><span class="nav-short">Settings</span></a>
+        <a href="#dashboard" data-nav="dashboard"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg><span class="nav-long">Dashboard</span><span class="nav-short">Home</span></a>
+        <a href="#pending" data-nav="pending"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span class="nav-long">Pending Days</span><span class="nav-short">Pending</span><span class="badge" id="nav-pending">365</span></a>
+        <a href="#payments" data-nav="payments"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19"/></svg><span class="nav-long">Payment History</span><span class="nav-short">Payments</span></a>
+        <a href="#completed" data-nav="completed"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.5 2.5L16 9.5"/></svg><span class="nav-long">Completed Deposits</span><span class="nav-short">Completed</span><span class="badge" id="nav-completed">0</span></a>
+        <a href="#stats" data-nav="stats"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="nav-long">Statistics</span><span class="nav-short">Stats</span></a>
+        <a href="#settings" data-nav="settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span class="nav-long">Settings</span><span class="nav-short">Settings</span></a>
       </nav>
     </aside>
 
     <div class="main-column">
       <header class="topbar">
-        <div class="mobile-brand"><span aria-hidden="true">💚</span> <strong id="mobile-title">Dashboard</strong></div>
+        <div class="mobile-brand"><img src="icons/icon-192.png" alt="" width="28" height="28"> <strong id="mobile-title">Dashboard</strong></div>
         <button class="btn ghost small" id="theme-toggle" type="button" aria-label="Toggle light and dark theme">Theme</button>
       </header>
 
@@ -84,11 +92,21 @@
           </div>
 
           <div class="stat-grid">
-            <div class="card stat"><span class="label">Total deposited</span><strong id="dash-total">₹0</strong></div>
+            <div class="card stat"><span class="label">Total saved</span><strong id="dash-total">₹0</strong></div>
             <div class="card stat"><span class="label">Remaining</span><strong id="dash-remaining">₹66,795</strong></div>
             <div class="card stat"><span class="label">Completed days</span><strong id="dash-completed">0</strong></div>
             <div class="card stat"><span class="label">Pending days</span><strong id="dash-pending">365</strong></div>
+            <div class="card stat"><span class="label">Today</span><strong id="dash-today">Not yet</strong></div>
+            <div class="card stat"><span class="label">Saved this month</span><strong id="dash-month">₹0</strong></div>
             <div class="card stat"><span class="label">Average deposit</span><strong id="dash-average">₹0</strong></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h2>Recent transactions</h2>
+              <a class="small" href="#completed">See all</a>
+            </div>
+            <ul class="recent-list" id="dash-recent"></ul>
           </div>
         </section>
 
@@ -132,7 +150,7 @@
 
           <div class="banner warn">
             <div>
-              <strong>Manual UPI mode</strong>
+              <strong>Manual verification</strong>
               <p>UPI payments are not reported to this app automatically. A day is completed only after you match the payment to a line in your bank statement.</p>
             </div>
           </div>
@@ -140,7 +158,7 @@
           <div class="toolbar">
             <select id="payments-filter" aria-label="Filter payments by status">
               <option value="all">All statuses</option>
-              <option value="pending">Pending</option>
+              <option value="pending">Awaiting verification</option>
               <option value="matched">Verified (bank statement)</option>
               <option value="failed">Failed</option>
               <option value="cancelled">Cancelled</option>
@@ -282,11 +300,77 @@
             <h1 id="h-settings">Settings</h1>
           </header>
 
+          <div class="card settings-card" id="bank-accounts">
+            <div class="row-between">
+              <h2>Bank accounts</h2>
+              <span class="muted small" id="account-count"></span>
+            </div>
+            <p class="muted small">Accounts where you receive your savings. Stored only on this device. We never ask for UPI PINs, banking passwords or OTPs.</p>
+            <div class="account-list" id="account-list"></div>
+            <p class="empty" id="account-empty" hidden>Add the account you save into. Payments use your default account.</p>
+
+            <form id="account-form" class="form-grid" novalidate>
+              <h3 id="account-form-title">Add a bank account</h3>
+              <input type="hidden" id="acc-id">
+              <label>Account holder name
+                <input type="text" id="acc-holder-name" autocomplete="name" maxlength="60" aria-describedby="err-holder-name">
+                <span class="field-error" data-err="holderName" id="err-holder-name" role="alert"></span>
+              </label>
+              <label>Bank name
+                <input type="text" id="acc-bank-name" autocomplete="organization" maxlength="60" placeholder="for example HDFC Bank" aria-describedby="err-bank-name">
+                <span class="field-error" data-err="bankName" id="err-bank-name" role="alert"></span>
+              </label>
+              <label>Account number <span class="muted small">(optional if you add a UPI ID)</span>
+                <input type="text" id="acc-account-number" inputmode="numeric" autocomplete="off" maxlength="22" aria-describedby="err-account-number">
+                <span class="field-error" data-err="accountNumber" id="err-account-number" role="alert"></span>
+              </label>
+              <label>Confirm account number
+                <input type="text" id="acc-account-number-confirm" inputmode="numeric" autocomplete="off" maxlength="22" aria-describedby="err-account-number-confirm">
+                <span class="field-error" data-err="accountNumberConfirm" id="err-account-number-confirm" role="alert"></span>
+              </label>
+              <label>IFSC code
+                <input type="text" id="acc-ifsc" autocomplete="off" maxlength="11" placeholder="HDFC0001234" aria-describedby="err-ifsc">
+                <span class="field-error" data-err="ifsc" id="err-ifsc" role="alert"></span>
+              </label>
+              <label>Account type
+                <select id="acc-account-type" aria-describedby="err-account-type">
+                  <option value="savings">Savings</option>
+                  <option value="current">Current</option>
+                </select>
+                <span class="field-error" data-err="accountType" id="err-account-type" role="alert"></span>
+              </label>
+              <label>UPI ID <span class="muted small">(needed for UPI apps)</span>
+                <input type="text" id="acc-upi-id" autocomplete="off" placeholder="yourname@okaxis" maxlength="256" aria-describedby="err-upi-id">
+                <span class="field-error" data-err="upiId" id="err-upi-id" role="alert"></span>
+              </label>
+              <p class="error" id="acc-form-error" role="alert"></p>
+              <div class="button-row">
+                <button class="btn" id="acc-save" type="submit">Save account</button>
+                <button class="btn ghost" id="acc-cancel" type="button" hidden>Cancel edit</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card settings-card">
+            <h2>Payment display</h2>
+            <form id="upi-form" class="settings-card">
+              <label>Preferred payment screen
+                <select id="upi-experience">
+                  <option value="auto">Automatic (UPI apps on phones, QR code on desktop)</option>
+                  <option value="app">UPI app buttons</option>
+                  <option value="qr">QR code</option>
+                </select>
+              </label>
+              <div class="button-row"><button class="btn" type="submit">Save</button></div>
+            </form>
+            <p class="muted small">Stored only in this browser. This app uses no payment gateway and no secret keys.</p>
+          </div>
+
           <div class="card settings-card">
             <h2>Your data</h2>
             <p id="settings-count" class="muted"></p>
             <p class="muted">Last backup: <span id="settings-last-backup">Never</span></p>
-            <p class="muted small">Data is stored only in this browser. Export backups regularly.</p>
+            <p class="muted small">Data is stored only in this browser. Export backups regularly. Backups include bank account numbers, so keep the file private.</p>
             <div class="button-row">
               <button class="btn" id="export-json" type="button">Export backup (JSON)</button>
               <button class="btn ghost" id="export-csv" type="button">Export deposits (CSV)</button>
@@ -298,31 +382,9 @@
             <div class="import-status" id="import-status" hidden></div>
           </div>
 
-          <div class="card settings-card">
-            <h2>Payment settings (manual UPI)</h2>
-            <form id="upi-form" class="settings-card">
-              <label>Receiving UPI ID
-                <input type="text" id="upi-vpa" autocomplete="off" placeholder="yourname@bank">
-              </label>
-              <label>Account holder name
-                <input type="text" id="upi-name" autocomplete="name" maxlength="60">
-              </label>
-              <label>Preferred UPI experience
-                <select id="upi-experience">
-                  <option value="auto">Automatic (UPI app on phones, QR on desktop)</option>
-                  <option value="app">UPI app link</option>
-                  <option value="qr">QR code</option>
-                </select>
-              </label>
-              <p class="error" id="upi-error" role="alert"></p>
-              <div class="button-row"><button class="btn" type="submit">Save payment settings</button></div>
-            </form>
-            <p class="muted small">Stored only in this browser. This mode uses no payment gateway and no secret keys.</p>
-          </div>
-
           <div class="card settings-card danger-zone">
             <h2>Reset challenge</h2>
-            <p class="muted">Deletes all deposits on this device. Export a backup first if you want to keep them.</p>
+            <p class="muted">Deletes all deposits, the undo log, payment history and bank statement matches on this device. Bank accounts are kept. Export a backup first if you want to keep them.</p>
             <button class="btn danger" id="reset-open" type="button">Reset challenge</button>
           </div>
         </section>
@@ -386,8 +448,8 @@
   <!-- Reset dialog -->
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <form id="reset-form" class="dialog-body">
-      <h2 id="reset-title">Reset the entire challenge?</h2>
-      <p>This permanently deletes every deposit and the undo log on this device. This cannot be undone.</p>
+      <h2 id="reset-title">Reset the challenge?</h2>
+      <p>This permanently deletes every deposit, the undo log, payment history and bank statement matches on this device. Bank accounts are kept. This cannot be undone.</p>
       <label>Type <strong>RESET</strong> to confirm
         <input type="text" id="reset-input" autocomplete="off" aria-describedby="reset-error">
       </label>

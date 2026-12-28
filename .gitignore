@@ -11,8 +11,9 @@ Thumbs.db
 npm-debug.log*
 *.log
 
-# Personal backups: never commit real savings data
+# Personal backups: never commit real savings data or bank details
 *.backup.json
 365-days-backup-*.json
 365-days-deposits-*.csv
 365-days-savings-report.html
+*.statement.csv

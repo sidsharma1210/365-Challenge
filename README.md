@@ -1,97 +1,133 @@
-# 365 Days, My Savings Challenge
+# 365 Challenge
 
-A personal savings tracker for a 365-day challenge. Savings day N is worth ₹N, so the full challenge totals **₹66,795**. You choose when to save, how much, and which day to complete. The app only records and reports your progress.
+A 365-day savings challenge tracker. Save ₹1 on day 1, ₹2 on day 2, and so on up to ₹365 on day 365.
+The total goal is **₹66,795**. You can complete the days in any order and at your own pace.
+
+The app runs entirely in the browser. It stores your data only on your device, works offline,
+and installs to your phone's home screen like an app.
 
 ## Features
 
-- **Freedom first:** no compulsory deposits, reminders, or deadlines. Complete days in any order, on any date, as many as you like.
-- **Automatic maths:** totals, remaining amount, progress, and averages are derived from completed days. Nothing is entered manually.
-- **Disappearing completed days:** completed days leave Pending Days immediately.
-- **Pending Days:** search, sort, amount-range filter, quick "Save today" button, and random day picker.
-- **Completed Deposits:** search, sort, details view, and undo with confirmation. Undone records move to an auditable undo log.
-- **Statistics:** key metrics, donut, progress curve, deposit history chart, and a monthly report.
-- **Backups:** JSON backup and import (validated before anything changes), CSV export, and printable HTML report.
-- **Local-first:** data is stored in IndexedDB in your browser. Nothing is sent to a server.
-- **Polished UI:** light and dark themes, responsive layout (sidebar on desktop, bottom navigation on mobile), keyboard and screen-reader support, and reduced-motion support.
+- **Dashboard:** goal, total saved, remaining amount, completed and pending days, percentage
+  progress, this month's savings, and recent transactions.
+- **Pending Days, Completed Deposits, Statistics:** pick a random day, filter, sort, undo, and
+  charts for savings progress and monthly totals.
+- **Bank accounts (Settings):** add several accounts, edit, delete, choose a default, see
+  masked account numbers, and copy the account number, IFSC or UPI ID. Account numbers and
+  IFSC codes are validated. The app never asks for or stores UPI PINs, banking passwords or OTPs.
+- **Pay by UPI:** choose a day, pick the receiving account, and open Google Pay, PhonePe,
+  Paytm, BHIM or any installed UPI app with the amount and reference filled in. A QR code is
+  shown on computers.
+- **Verified completion only:** opening a payment app does not complete a day. A day is
+  completed only after you match the payment to a credit in your bank statement (CSV import).
+  Each bank line can be used once, so the same transaction can never complete two days.
+- **Backup and restore:** export everything to a JSON file and import it later. Older backups
+  from version 1 of the app still import.
+- **Installable PWA:** works offline, runs full screen, and respects the device's reduced-motion setting.
 
-## Manual UPI payments (local mode)
+## Run it on your computer
 
-Pick a pending day, then choose **Pay by UPI**. The app shows the amount, your receiving UPI ID, and a unique reference such as `365D200K7Q2MX`. On a phone it opens your UPI app with those details filled in. On a desktop it shows a QR code for the same payment.
-
-**Important limit:** UPI payments are not reported to this app. A UPI payment reaches your bank, and no third party is told about it, so the app cannot confirm it on its own. A day is completed only when you reconcile it:
-
-1. Download your bank statement as CSV.
-2. Open **Payment History**, choose the file, and check the column mapping.
-3. Review each suggestion and click **Confirm match**. Only confirmed matches count.
-
-Confirmed days are labelled "Verified (bank statement)". Automatic verification needs a payment gateway merchant account with signed webhooks. That is a separate phase and needs a backend.
-
-Duplicate protection: a bank line can be used for only one deposit, and re-importing the same statement will not count it again. Pending and failed payments never count toward savings.
-
-## Run locally
-
-No build step is needed. ES modules require a local server, so opening `index.html` directly will not work.
+You need no build step. Serve the folder with any static web server. The service worker
+needs `http://localhost` or `https://`, so opening `index.html` as a file is not enough.
 
 ```bash
-npm start
-# then open http://localhost:8000
+python3 -m http.server 8000
 ```
 
-Any static server works too, for example `npx serve .`.
+Then open <http://localhost:8000>.
 
 ## Run the tests
 
-Requires Node.js 18 or later.
+The tests use Node.js 20 or newer.
 
 ```bash
-npm test
+npm ci
+npm test          # runs every test file in tests/
+python3 scripts/check_project.py   # checks files, manifest, icons and leftover files
 ```
 
-The tests cover the savings rules, the out-of-order acceptance scenario, undo, random selection, import validation, CSV safety, currency formatting, and the manual UPI rules (references, UPI links, statement parsing, match suggestions, and backup validation).
+What the tests cover:
+
+| File | What it checks |
+| --- | --- |
+| `tests/logic.test.js` | Savings totals, the 365-day goal, validation, CSV and report output |
+| `tests/upi.test.js` | UPI IDs, payment references, bank statement parsing and matching |
+| `tests/upi-apps.test.js` | Deep links for each UPI app, encoding, and unknown apps |
+| `tests/bank.test.js` | Account validation, masking, defaults, migration from the old setting |
+| `tests/storage.test.js` | IndexedDB: upgrade from the old database, duplicate bank-line refusal |
+| `tests/backup.test.js` | Backup version compatibility, duplicate and over-goal refusal |
+| `tests/pwa.test.js` | Manifest, icon sizes, offline file list, service worker rules |
+| `tests/dom.test.js` | Every element the scripts use exists in the page |
+| `tests/ui-flow.test.js` | Full user flows in a simulated browser (accounts, UPI, reconciliation, backup, reset) |
+
+**Not covered by automated tests:** installation on a real Android phone, offline behaviour in
+a real browser, and whether each UPI app opens on a real device. Check those by hand using
+`docs/INSTALL_ANDROID.md`.
+
+## Icons
+
+The app icons are generated by a Python script with no extra packages:
+
+```bash
+python3 scripts/make_icons.py
+```
 
 ## Deploy to GitHub Pages
 
-1. Push this repository to GitHub (see below).
-2. Go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. Each push to `main` runs the tests and then deploys the site. The live URL appears in the workflow summary.
+1. Create a GitHub repository (for example `365-challenge`) and push this folder to its `main` branch.
+2. In the repository, go to **Settings → Pages**, and set **Source** to **GitHub Actions**.
+3. Each push to `main` runs `.github/workflows/pages.yml`. It runs the tests, then publishes the site.
+4. The app is then at `https://<your-username>.github.io/365-challenge/`.
 
-## Push to GitHub
+The app uses only relative paths, so it works from a repository subfolder. The `.nojekyll`
+file stops GitHub from ignoring folders that start with an underscore.
 
-```bash
-git init
-git add .
-git commit -m "Initial commit: 365 Days savings challenge"
-git branch -M main
-git remote add origin https://github.com/<your-username>/365-days-savings-challenge.git
-git push -u origin main
+## Hosting requirements
+
+This is a static site. GitHub Pages, Netlify or any web server works. No backend, database
+server or API keys are needed. The Python scripts are for development only (icons and
+checks) and are not needed at runtime.
+
+Why no Python backend: a browser cannot run Python directly, and installing an app and
+working offline both depend on the browser. Keeping the app as HTML, CSS and JavaScript
+means it runs on GitHub Pages and stays installable.
+
+## Install on Android
+
+See [docs/INSTALL_ANDROID.md](docs/INSTALL_ANDROID.md).
+
+## Your data and privacy
+
+- Everything is stored in your browser's storage on this device (IndexedDB).
+- Nothing is sent to a server. This version has no accounts and no payment gateway.
+- Bank account numbers are stored on the device in plain text, as local data. Keep backups private.
+- Clearing browser data or uninstalling can delete the app's data. Export a backup regularly.
+
+## Project layout
+
+```
+index.html            the page (all screens and dialogs)
+manifest.json         app name, icons, install settings
+service-worker.js     offline support (caches the app files)
+css/styles.css        design system, mobile layout, dark mode, reduced motion
+js/app.js             main controller: deposits, backups, navigation
+js/accounts.js        bank account screens and storage
+js/bank.js            bank account rules (pure logic, tested)
+js/payments.js        UPI payments and bank statement matching screens
+js/upi.js             UPI links, CSV parsing and matching (pure logic, tested)
+js/logic.js           savings rules and backup validation (pure logic, tested)
+js/storage.js         IndexedDB access and upgrades
+icons/                app icons
+scripts/              Python helpers: icon generator and project checker
+tests/                automated tests
+docs/                 Android installation guide
 ```
 
-## Your data
+## Upgrading from the old version
 
-Deposits live only in the browser you use. Clearing site data, using a private window, or switching devices will lose them, so export a backup regularly (Settings → Export backup). Import restores a backup on any device. Real backups and CSVs are excluded from Git by `.gitignore`.
+The database upgrades automatically. Existing deposits, payments, reconciliation records and
+settings are kept. Your old single UPI ID becomes a bank account, and the old setting is kept too.
 
-## Project structure
-
-```
-index.html          App shell and dialogs
-css/styles.css      Theme variables, layout, components, responsive rules
-js/logic.js         Pure rules: totals, validation, CSV, report (unit tested)
-js/upi.js           Pure UPI rules: references, links, statement parsing, matching (unit tested)
-js/storage.js       IndexedDB persistence (version 2: adds payments and bank lines)
-js/payments.js      Payment dialog, payment history, reconciliation, UPI settings UI
-js/app.js           UI rendering and event handling
-js/vendor/qrcode.js Vendored QR generator (MIT), so payment data never leaves the browser
-tests/logic.test.js Savings rules test suite
-tests/upi.test.js   Manual UPI test suite
-.github/workflows/  CI tests and GitHub Pages deployment
-```
-
-## Roadmap ideas
-
-- Offline support with a service worker
-- Optional cloud sync with sign-in (kept out of the core on purpose)
-- PDF report export
-
-## License
+## Licence
 
 MIT. See [LICENSE](LICENSE).

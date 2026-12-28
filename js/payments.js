@@ -1,15 +1,18 @@
 import { formatINR, escapeHtml, todayString } from './logic.js';
 import {
-  isValidUpiId, makePaymentRef, buildUpiLink, parseCsv, detectColumns,
+  makePaymentRef, buildUpiLink, buildAppLink, UPI_APPS, parseCsv, detectColumns,
   parseStatement, suggestMatches,
 } from './upi.js';
 import * as store from './storage.js';
+import { chooseAccountFor, getAccounts, getAccount, copyText } from './accounts.js';
+import { canReceiveUpi, maskAccountNumber } from './bank.js';
 
+// Only the display preference lives in localStorage. Receiving accounts are in IndexedDB.
 const UPI_SETTINGS_KEY = 'upiSettings';
 const METHOD_LABEL = 'UPI (manual reconciliation)';
 const GATEWAY_LABEL = 'None: confirmed by bank statement';
 const STATUS_LABEL = {
-  pending: 'Pending',
+  pending: 'Awaiting verification',
   matched: 'Verified (bank statement)',
   failed: 'Failed',
   cancelled: 'Cancelled',
@@ -54,9 +57,9 @@ export function paymentsForBackup() {
 export function getUpiSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(UPI_SETTINGS_KEY) || '{}');
-    return { vpa: '', name: '', experience: 'auto', ...saved };
+    return { experience: 'auto', ...saved };
   } catch {
-    return { vpa: '', name: '', experience: 'auto' };
+    return { experience: 'auto' };
   }
 }
 
@@ -70,29 +73,15 @@ function resolvedExperience(settings) {
 }
 
 function renderUpiSettings() {
-  const s = getUpiSettings();
-  $('#upi-vpa').value = s.vpa;
-  $('#upi-name').value = s.name;
-  $('#upi-experience').value = s.experience;
+  $('#upi-experience').value = getUpiSettings().experience;
 }
 
 function saveUpiSettings(e) {
   e.preventDefault();
-  const vpa = $('#upi-vpa').value.trim();
-  const name = $('#upi-name').value.trim();
   const experience = $('#upi-experience').value;
-  const error = $('#upi-error');
-  if (!isValidUpiId(vpa)) {
-    error.textContent = 'Enter a valid UPI ID, for example yourname@bank.';
-    return;
-  }
-  if (name.length < 2 || name.length > 60) {
-    error.textContent = 'Enter the account holder name as it appears on your bank account.';
-    return;
-  }
-  error.textContent = '';
-  localStorage.setItem(UPI_SETTINGS_KEY, JSON.stringify({ vpa, name, experience }));
-  hooks.toast('Payment settings saved');
+  // Keep any older keys, and write only the display preference.
+  localStorage.setItem(UPI_SETTINGS_KEY, JSON.stringify({ ...getUpiSettings(), experience }));
+  hooks.toast('Payment display settings saved');
 }
 
 /* ---------- payment records ---------- */
@@ -101,13 +90,17 @@ function pendingPaymentForDay(day) {
   return state.payments.find((p) => p.day === day && p.status === 'pending') || null;
 }
 
-/** Reuses an open payment for the day, so repeated clicks never create duplicates. */
-async function createOrReusePayment(day) {
+/**
+ * Reuses an open payment for the day, so repeated clicks never create duplicates.
+ * The new payment copies the payee details at creation time, so later edits to the bank
+ * account cannot change where an existing payment was meant to go.
+ */
+async function createOrReusePayment(day, accountId) {
   const existing = pendingPaymentForDay(day);
   if (existing) return existing;
 
-  const s = getUpiSettings();
-  if (!isValidUpiId(s.vpa)) throw new Error('Add your receiving UPI ID in Settings first.');
+  const account = getAccount(accountId);
+  if (!canReceiveUpi(account)) throw new Error('Choose a bank account that has a UPI ID.');
 
   let ref;
   do {
@@ -125,8 +118,13 @@ async function createOrReusePayment(day) {
     updatedAt: now,
     method: METHOD_LABEL,
     gateway: GATEWAY_LABEL,
-    payeeVpa: s.vpa,
-    payeeName: s.name,
+    payeeAccountId: account.id,
+    payeeName: account.holderName,
+    payeeVpa: account.upiId,
+    payeeBank: account.bankName,
+    payeeMaskedAccount: account.accountNumber ? maskAccountNumber(account.accountNumber) : '',
+    appOpenedAt: null,
+    appOpenedVia: null,
   };
   await store.putPayment(payment);
   state.payments.push(payment);
@@ -149,6 +147,23 @@ async function setPaymentStatus(ref, status) {
     : `Payment ${ref} cancelled. Day ${payment.day} is still pending.`, 'info');
 }
 
+/** Records which UPI app the user opened. This is a log entry only: it never completes a day. */
+async function markAppOpened(ref, appId) {
+  const payment = state.payments.find((p) => p.ref === ref);
+  if (!payment || payment.status !== 'pending') return;
+  const updated = { ...payment, appOpenedAt: new Date().toISOString(), appOpenedVia: appId, updatedAt: new Date().toISOString() };
+  try {
+    await store.putPayment(updated);
+    Object.assign(payment, updated);
+    renderPayments();
+    // Show the "opened" status in the dialog if it is still open for this payment.
+    const dlg = $('#payment-dialog');
+    if (dlg.open && dlg.dataset.ref === ref) renderDialogFor(payment.day);
+  } catch {
+    // Opening the app still works without the log entry, so stay quiet.
+  }
+}
+
 /* ---------- payment dialog ---------- */
 
 function qrSvg(text) {
@@ -159,12 +174,41 @@ function qrSvg(text) {
   return qr.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
 }
 
-function renderDialogFor(day, error = '') {
+/** Account details block with copy buttons. Full numbers are copied only on request. */
+function accountDetailsHtml(a) {
+  const copy = (value, label) => `<button class="btn ghost small" type="button" data-copy-value="${escapeHtml(value)}" data-label="${label}">Copy</button>`;
+  return `
+    <dl class="details">
+      <dt>Account holder</dt><dd>${escapeHtml(a.holderName)}</dd>
+      <dt>Bank</dt><dd>${escapeHtml(a.bankName)} · ${a.accountType === 'current' ? 'Current' : 'Savings'}</dd>
+      ${a.accountNumber ? `<dt>Account number</dt><dd><span class="mono">${maskAccountNumber(a.accountNumber)}</span> ${copy(a.accountNumber, 'Account number copied')}</dd>` : ''}
+      ${a.ifsc ? `<dt>IFSC</dt><dd><span class="mono">${escapeHtml(a.ifsc)}</span> ${copy(a.ifsc, 'IFSC copied')}</dd>` : ''}
+      <dt>UPI ID</dt><dd><span class="mono">${escapeHtml(a.upiId || 'Not added')}</span> ${a.upiId ? copy(a.upiId, 'UPI ID copied') : ''}</dd>
+    </dl>`;
+}
+
+/** Buttons that open each UPI app with the payment details filled in. */
+function appButtonsHtml(payment) {
+  const params = {
+    vpa: payment.payeeVpa,
+    name: payment.payeeName,
+    amount: payment.amount,
+    ref: payment.ref,
+    note: `Savings Day ${payment.day}`,
+  };
+  return `
+    <div class="app-grid" role="group" aria-label="Open a UPI app to pay">
+      ${UPI_APPS.map((app) => `<a class="app-link" href="${escapeHtml(buildAppLink(app.id, params))}"
+          data-open-app="${app.id}" data-ref="${escapeHtml(payment.ref)}">${escapeHtml(app.label)}</a>`).join('')}
+    </div>
+    <p class="muted small">The app may not be installed. If nothing opens, use "Any UPI app" or copy the UPI ID above. Pay the exact amount and keep the reference in the note.</p>`;
+}
+
+function renderDialogFor(day, error = '', selectedAccountId = null) {
   const dlg = $('#payment-dialog');
   const payment = pendingPaymentForDay(day);
   dlg.dataset.day = day;
   dlg.dataset.ref = payment ? payment.ref : '';
-  const s = getUpiSettings();
   const body = $('#payment-body');
   const summary = `
     <div class="deposit-summary">
@@ -173,54 +217,81 @@ function renderDialogFor(day, error = '') {
     </div>`;
 
   if (!payment) {
-    const configured = isValidUpiId(s.vpa);
+    const accounts = getAccounts();
+    const chosen = chooseAccountFor(selectedAccountId);
+    if (accounts.length === 0) {
+      body.innerHTML = `
+        <h2 id="payment-title">Pay Day ${day} by UPI</h2>
+        ${summary}
+        <p class="error" role="alert">Add a bank account in Settings first.</p>
+        <div class="dialog-actions">
+          <a class="btn ghost" href="#settings" data-close-link>Go to Settings</a>
+          <button class="btn" type="button" data-close>Close</button>
+        </div>`;
+      return;
+    }
     body.innerHTML = `
       <h2 id="payment-title">Pay Day ${day} by UPI</h2>
       ${summary}
-      <dl class="details">
-        <dt>Receiving name</dt><dd>${escapeHtml(s.name || 'Not set')}</dd>
-        <dt>Receiving UPI ID</dt><dd>${escapeHtml(s.vpa || 'Not set')}</dd>
-        <dt>Payment method</dt><dd>${METHOD_LABEL}</dd>
-      </dl>
-      <p class="muted small">This day is completed only after the payment appears in your bank statement and you confirm the match.</p>
-      ${configured ? '' : '<p class="error" role="alert">Add your receiving UPI ID in Settings first.</p>'}
+      <label>Receiving account
+        <select id="payment-account" aria-label="Receiving bank account">
+          ${accounts.map((a) => `<option value="${a.id}" ${chosen && a.id === chosen.id ? 'selected' : ''}>
+            ${escapeHtml(a.bankName)} · ${escapeHtml(a.holderName)}${a.isDefault ? ' (default)' : ''}</option>`).join('')}
+        </select>
+      </label>
+      ${chosen ? accountDetailsHtml(chosen) : ''}
+      ${chosen && !canReceiveUpi(chosen)
+        ? '<p class="error" role="alert">This account has no UPI ID. Add one in Settings, or choose another account.</p>'
+        : ''}
+      <p class="muted small">Only mark a day complete after its payment appears in your bank statement and you match it. Opening a payment app does not complete the day.</p>
       <p class="error" role="alert">${escapeHtml(error)}</p>
       <div class="dialog-actions">
         <button class="btn ghost" type="button" data-close>Close</button>
-        <button class="btn" type="button" data-pay-now ${configured ? '' : 'disabled'}>Pay now</button>
+        <button class="btn" type="button" data-pay-now ${chosen && canReceiveUpi(chosen) ? '' : 'disabled'}>Create payment</button>
       </div>`;
     return;
   }
 
-  const link = buildUpiLink({
+  const experience = resolvedExperience(getUpiSettings());
+  const params = {
     vpa: payment.payeeVpa,
     name: payment.payeeName,
     amount: payment.amount,
     ref: payment.ref,
     note: `Savings Day ${payment.day}`,
-  });
-  const experience = resolvedExperience(s);
-  const payArea = experience === 'app'
-    ? `<a class="btn" href="${escapeHtml(link)}">Open in UPI app</a>`
-    : `<div class="qr-box" role="img" aria-label="UPI QR code for ${formatINR(payment.amount)} to ${escapeHtml(payment.payeeVpa)}">${qrSvg(link)}</div>`;
+  };
+  const qrArea = experience === 'qr'
+    ? `<div class="qr-box" role="img" aria-label="UPI QR code for ${formatINR(payment.amount)} to ${escapeHtml(payment.payeeVpa)}">${qrSvg(buildUpiLink(params))}</div>`
+    : '';
+  const opened = payment.appOpenedAt
+    ? `<p class="status-line"><span class="dot-live" aria-hidden="true"></span> Opened ${escapeHtml(formatOpenedVia(payment.appOpenedVia))}. Awaiting verification in your bank statement.</p>`
+    : '';
 
   body.innerHTML = `
     <h2 id="payment-title">Pay Day ${payment.day}</h2>
     ${summary}
     <dl class="details">
-      <dt>Pay to</dt><dd>${escapeHtml(payment.payeeName)} · ${escapeHtml(payment.payeeVpa)}</dd>
+      <dt>Pay to</dt><dd>${escapeHtml(payment.payeeName)}${payment.payeeBank ? ` · ${escapeHtml(payment.payeeBank)}` : ''}</dd>
+      <dt>UPI ID</dt><dd><span class="mono">${escapeHtml(payment.payeeVpa)}</span> <button class="btn ghost small" type="button" data-copy-value="${escapeHtml(payment.payeeVpa)}" data-label="UPI ID copied">Copy</button></dd>
+      ${payment.payeeMaskedAccount ? `<dt>Account</dt><dd class="mono">${escapeHtml(payment.payeeMaskedAccount)}</dd>` : ''}
       <dt>Reference</dt><dd><code>${escapeHtml(payment.ref)}</code></dd>
     </dl>
-    ${payArea}
-    <p class="muted small">Enter exactly ${formatINR(payment.amount)} and keep the reference in the note. The day stays pending until the bank statement confirms it.</p>
+    ${opened}
+    ${qrArea}
+    ${appButtonsHtml(payment)}
     <p class="error" role="alert">${escapeHtml(error)}</p>
     <div class="dialog-actions">
       <button class="btn ghost" type="button" data-copy="${escapeHtml(payment.ref)}">Copy reference</button>
       <button class="btn ghost" type="button" data-failed="${escapeHtml(payment.ref)}">Mark failed</button>
       <button class="btn ghost danger-text" type="button" data-cancel-payment="${escapeHtml(payment.ref)}">Cancel payment</button>
-      <button class="btn ghost" type="button" data-find>Find in bank statement</button>
+      <button class="btn ghost" type="button" data-find>View history</button>
       <button class="btn" type="button" data-close>Close</button>
     </div>`;
+}
+
+function formatOpenedVia(appId) {
+  const app = UPI_APPS.find((a) => a.id === appId);
+  return app && app.id !== 'any' ? `in ${app.label}` : 'in a UPI app';
 }
 
 export function openPaymentDialog(day) {
@@ -231,25 +302,34 @@ export function openPaymentDialog(day) {
 }
 
 async function onPayNow(day) {
+  const select = $('#payment-account');
+  const accountId = select ? select.value : null;
   try {
-    await createOrReusePayment(day);
+    await createOrReusePayment(day, accountId);
     renderDialogFor(day);
     renderPayments();
     hooks.refresh();
   } catch (err) {
-    renderDialogFor(day, err.message);
+    renderDialogFor(day, err.message, accountId);
   }
 }
 
 function bindPaymentEvents() {
   const dlg = $('#payment-dialog');
+  // Changing the account in the dialog shows that account's details straight away.
+  dlg.addEventListener('change', (e) => {
+    if (e.target.id === 'payment-account') renderDialogFor(Number(dlg.dataset.day), '', e.target.value);
+  });
   dlg.addEventListener('click', async (e) => {
     const t = e.target.closest('button, a');
     if (!t) return;
     const dayNo = Number(dlg.dataset.day);
     if (t.hasAttribute('data-close')) dlg.close();
+    else if (t.hasAttribute('data-close-link')) dlg.close();
     else if (t.hasAttribute('data-pay-now')) onPayNow(dayNo);
     else if (t.hasAttribute('data-find')) { dlg.close(); location.hash = '#payments'; }
+    else if (t.hasAttribute('data-open-app')) markAppOpened(t.dataset.ref, t.dataset.openApp); // link still opens
+    else if (t.dataset.copyValue !== undefined) copyText(t.dataset.copyValue, t.dataset.label);
     else if (t.dataset.copy !== undefined) copyRef(t.dataset.copy);
     else if (t.dataset.failed !== undefined) setPaymentStatus(t.dataset.failed, 'failed');
     else if (t.dataset.cancelPayment !== undefined) setPaymentStatus(t.dataset.cancelPayment, 'cancelled');
@@ -261,6 +341,10 @@ function bindPaymentEvents() {
     const cancel = e.target.closest('[data-cancel]');
     if (show) openPaymentDialog(Number(show.dataset.show));
     if (cancel) setPaymentStatus(cancel.dataset.cancel, 'cancelled');
+  });
+  // When the user returns from a UPI app, refresh the status text.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') renderPayments();
   });
 
   $('#upi-form').addEventListener('submit', saveUpiSettings);
@@ -275,12 +359,7 @@ function bindPaymentEvents() {
 }
 
 async function copyRef(ref) {
-  try {
-    await navigator.clipboard.writeText(ref);
-    hooks.toast('Reference copied');
-  } catch {
-    hooks.toast('Could not copy. Select the reference and copy it manually.', 'error');
-  }
+  await copyText(ref, 'Reference copied');
 }
 
 /* ---------- payment history ---------- */

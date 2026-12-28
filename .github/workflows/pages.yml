@@ -21,7 +21,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+      - run: npm ci
       - run: npm test
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/check_project.py
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -37,6 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - name: Remove files that are not part of the website
+        run: rm -rf node_modules tests scripts docs .github
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .

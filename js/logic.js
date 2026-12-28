@@ -3,7 +3,10 @@
  */
 
 export const APP_ID = '365-days-savings-challenge';
-export const DATA_VERSION = 1;
+export const DATA_VERSION = 2;
+export const APP_NAME = '365 Challenge';
+/** Backup versions this app can read. Version 1 has no bank accounts or payments. */
+export const READABLE_VERSIONS = [1, 2];
 export const TOTAL_DAYS = 365;
 /** 1 + 2 + … + 365 = 365 × 366 ÷ 2 */
 export const TOTAL_GOAL = (TOTAL_DAYS * (TOTAL_DAYS + 1)) / 2;
@@ -90,6 +93,9 @@ export function validateImport(data) {
   }
   const errors = [];
   if (data.app !== APP_ID) errors.push('This file was not created by this app.');
+  // A missing version means the original format (version 1). Only an unknown version is refused.
+  const version = data.version ?? 1;
+  if (!READABLE_VERSIONS.includes(version)) errors.push('This backup was made by a different version of the app and cannot be read.');
   if (!Array.isArray(data.deposits)) errors.push('The backup has no deposits list.');
   if (errors.length) return { ok: false, errors, records: [] };
 
@@ -157,7 +163,7 @@ export function buildReportHtml(records, generatedAt = new Date()) {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>365 Days Savings Report</title>
+<title>365 Challenge Savings Report</title>
 <style>
   body { font-family: system-ui, sans-serif; margin: 40px; color: #0f1f1a; }
   h1 { color: #047857; margin-bottom: 4px; }
@@ -168,7 +174,7 @@ export function buildReportHtml(records, generatedAt = new Date()) {
 </style>
 </head>
 <body>
-<h1>365 Days, My Savings Challenge</h1>
+<h1>365 Challenge: Savings Report</h1>
 <p>${isComplete ? 'Challenge complete' : 'Progress report'} · generated ${escapeHtml(generatedAt.toLocaleString('en-IN'))}</p>
 <div class="grid">
   <div>Goal: <strong>${formatINR(s.goal)}</strong></div>

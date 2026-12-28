@@ -1,15 +1,20 @@
 import {
-  TOTAL_DAYS, TOTAL_GOAL, MAX_NOTE_LENGTH, APP_ID, DATA_VERSION,
+  TOTAL_DAYS, TOTAL_GOAL, MAX_NOTE_LENGTH, APP_ID, DATA_VERSION, APP_NAME,
   isValidDay, isValidDateString, todayString, computeStats, progressMessage,
   randomPendingDay, validateImport, formatINR, toCsv, buildReportHtml, escapeHtml,
 } from './logic.js';
 import * as store from './storage.js';
 import { validatePayments } from './upi.js';
 import * as pay from './payments.js';
+import * as accounts from './accounts.js';
 
 const LAST_BACKUP_KEY = 'lastBackupAt';
 const THEME_KEY = 'theme';
 const VIEWS = ['dashboard', 'pending', 'payments', 'completed', 'stats', 'settings'];
+const VIEW_TITLES = {
+  dashboard: 'Dashboard', pending: 'Pending Days', payments: 'Payment History',
+  completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings',
+};
 const BACKUP_REMINDER_DAYS = 14;
 const RING_RADIUS = 52;
 const RING_CIRC = 2 * Math.PI * RING_RADIUS;
@@ -100,7 +105,7 @@ function route() {
     if (link.dataset.nav === current) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $('#mobile-title').textContent = { dashboard: 'Dashboard', pending: 'Pending Days', payments: 'Payment History', completed: 'Completed Deposits', stats: 'Statistics', settings: 'Settings' }[current];
+  $('#mobile-title').textContent = VIEW_TITLES[current];
   window.scrollTo({ top: 0 });
 }
 
@@ -108,6 +113,7 @@ function route() {
 
 async function loadFromDb() {
   const [deposits, undone] = await Promise.all([store.getAllDeposits(), store.getUndoneLog()]);
+  await accounts.loadAccounts();
   state.records = new Map(deposits.map((r) => [r.day, r]));
   state.undoneLog = undone.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
 }
@@ -175,6 +181,8 @@ function exportJson() {
     deposits: sortedRecords(),
     undoneLog: state.undoneLog.map(({ id, ...rest }) => rest),
     ...pay.paymentsForBackup(),
+    // Contains account numbers. Keep this file private.
+    bankAccounts: accounts.accountsForBackup(),
   };
   downloadFile(`365-days-backup-${todayString()}.json`, JSON.stringify(payload, null, 2), 'application/json');
   localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString());
@@ -223,14 +231,28 @@ async function handleImport(file) {
   const undone = Array.isArray(data.undoneLog)
     ? data.undoneLog.filter((e) => e && isValidDay(e.day)).map(({ id, ...rest }) => rest)
     : [];
+  // Older backups have no payment or bank accounts. In that case keep what is on this device.
+  const current = pay.paymentsForBackup();
   const payments = validatePayments(data.payments);
   if (!payments.ok) return showImportErrors(payments.errors);
+  const hasPayments = Array.isArray(data.payments);
   const bankLines = Array.isArray(data.bankLines)
     ? data.bankLines.filter((b) => b && typeof b.fingerprint === 'string')
     : [];
-  await store.replaceAll(result.records, undone, payments.payments, bankLines);
+  const hasBankLines = Array.isArray(data.bankLines);
+  const accountCheck = accounts.validateBackupAccounts(data.bankAccounts);
+  if (!accountCheck.ok) return showImportErrors(accountCheck.errors);
+
+  await store.replaceAll(
+    result.records,
+    undone,
+    hasPayments ? payments.payments : current.payments,
+    hasBankLines ? bankLines : current.bankLines,
+  );
+  if (Array.isArray(data.bankAccounts)) await accounts.replaceAccountsFromBackup(data.bankAccounts);
   await loadFromDb();
   await pay.reloadPayments();
+  accounts.renderAccounts();
   refresh();
   toast('Backup imported');
 }
@@ -289,6 +311,19 @@ function renderDashboard() {
     $('#completion-date').textContent = formatDate(lastDate);
   }
   $('#backup-banner').hidden = !backupReminderDue();
+
+  const thisMonth = todayString().slice(0, 7);
+  const monthTotal = records.filter((r) => r.date.startsWith(thisMonth)).reduce((sum, r) => sum + r.day, 0);
+  $('#dash-month').textContent = formatINR(monthTotal);
+  // Daily progress: has a deposit been recorded for today's date (in any day number)?
+  const savedToday = records.some((r) => r.date === todayString());
+  $('#dash-today').textContent = savedToday ? 'Saved ✓' : 'Not yet';
+  $('#dash-recent').innerHTML = [...records].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 5)
+    .map((r) => `<li class="recent-item">
+      <span class="recent-dot" aria-hidden="true">✓</span>
+      <div class="recent-main"><strong>Day ${r.day}</strong><span class="muted small">${formatDate(r.date)}${r.note ? ` · ${escapeHtml(r.note)}` : ''}</span></div>
+      <span class="recent-amount">+${formatINR(r.day)}</span>
+    </li>`).join('') || '<li class="muted small">No deposits yet. Complete a day to see it here.</li>';
 }
 
 function backupReminderDue() {
@@ -620,7 +655,9 @@ function bindEvents() {
       $('#reset-error').textContent = 'Type RESET exactly to confirm.';
       return;
     }
-    await store.replaceAll([], []);
+    // Clears deposits, undo log, payment history and reconciliation records.
+    // Bank accounts and display settings are kept.
+    await store.replaceAll([], [], [], []);
     state.records = new Map();
     state.undoneLog = [];
     await pay.reloadPayments();
@@ -640,9 +677,21 @@ async function init() {
     console.error(err);
     toast('Could not open local storage. Progress may not be saved.', 'error');
   }
+  accounts.initAccounts({ toast, confirmAction });
   await pay.initPayments({ completeDay, refresh, toast, confirmAction });
   route();
   refresh();
+  registerServiceWorker();
+}
+
+/** Lets the app open and work offline and be installed. Failure is harmless: the app still runs. */
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const register = () => navigator.serviceWorker.register('./service-worker.js')
+    .catch((err) => console.warn('Offline support unavailable:', err));
+  // init() can finish after the page's load event, so only wait if load has not happened yet.
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
 }
 
 init();
