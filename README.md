@@ -12,9 +12,10 @@ and installs to your phone's home screen like an app.
   progress, this month's savings, and recent transactions.
 - **Pending Days, Completed Deposits, Statistics:** pick a random day, filter, sort, undo, and
   charts for savings progress and monthly totals.
-- **Bank accounts (Settings):** add several accounts, edit, delete, choose a default, see
-  masked account numbers, and copy the account number, IFSC or UPI ID. Account numbers and
-  IFSC codes are validated. The app never asks for or stores UPI PINs, banking passwords or OTPs.
+- **Payment details (Settings):** save a UPI ID without entering bank details, save bank-transfer
+  details without a UPI ID, or save both together. Add several entries, edit, delete, choose a
+  default, see masked account numbers, and copy the account number, IFSC or UPI ID. Bank details
+  are validated. The app never asks for or stores UPI PINs, banking passwords or OTPs.
 - **Pay by UPI:** choose a day, pick the receiving account, and open Google Pay, PhonePe,
   Paytm, BHIM or any installed UPI app with the amount and reference filled in. A QR code is
   shown on computers.

@@ -59,38 +59,43 @@ export function validateBankAccount(input, { requireConfirm = true, existing = [
   const accountType = String(input.accountType ?? '').trim();
   const upiId = String(input.upiId ?? '').trim();
 
-  if (holderName.length < 2 || holderName.length > 60) {
+  const hasUpi = upiId !== '';
+  const hasBank = accountNumber !== '';
+
+  if (holderName.length > 60 || (hasBank && holderName.length < 2)) {
     errors.holderName = 'Enter the account holder name as it appears on the bank account (2 to 60 characters).';
   }
-  if (bankName.length < 2 || bankName.length > 60) {
+  if (bankName.length > 60 || (hasBank && bankName.length < 2)) {
     errors.bankName = 'Enter the bank name (2 to 60 characters).';
   }
-  if (!ACCOUNT_TYPES.includes(accountType)) {
+  if (accountType !== '' && !ACCOUNT_TYPES.includes(accountType)) {
     errors.accountType = 'Choose Savings or Current.';
   }
 
-  const hasNumber = accountNumber !== '';
-  if (hasNumber && !ACCOUNT_NUMBER_RE.test(accountNumber)) {
+  if (hasBank && !ACCOUNT_TYPES.includes(accountType)) {
+    errors.accountType = 'Choose Savings or Current.';
+  }
+  if (hasBank && !ACCOUNT_NUMBER_RE.test(accountNumber)) {
     errors.accountNumber = 'An account number has 9 to 18 digits.';
   }
-  if (requireConfirm && hasNumber && confirm !== accountNumber) {
+  if (requireConfirm && hasBank && confirm !== accountNumber) {
     errors.accountNumberConfirm = 'The account numbers do not match.';
   }
-  if (hasNumber && !isValidIfsc(ifsc)) {
+  if (hasBank && !isValidIfsc(ifsc)) {
     errors.ifsc = 'An IFSC code looks like HDFC0001234: 4 letters, a 0, then 6 letters or digits.';
   }
-  if (!hasNumber && ifsc !== '') {
+  if (!hasBank && ifsc !== '') {
     errors.accountNumber = 'Enter the account number that goes with this IFSC code.';
   }
 
-  if (upiId !== '' && !isValidUpiId(upiId)) {
+  if (hasUpi && !isValidUpiId(upiId)) {
     errors.upiId = 'Enter a valid UPI ID, for example yourname@okaxis.';
   }
-  if (upiId === '' && !hasNumber) {
-    errors.upiId = 'Add a UPI ID, or an account number with IFSC. Payments need at least one.';
+  if (!hasUpi && !hasBank) {
+    errors.upiId = 'Add a UPI ID, or a bank account number with IFSC. Payments need at least one.';
   }
 
-  if (hasNumber && !errors.accountNumber && !errors.ifsc) {
+  if (hasBank && !errors.accountNumber && !errors.ifsc) {
     const duplicate = existing.find((a) => a.id !== editingId
       && normalizeAccountNumber(a.accountNumber) === accountNumber
       && normalizeIfsc(a.ifsc) === ifsc);
@@ -100,9 +105,9 @@ export function validateBankAccount(input, { requireConfirm = true, existing = [
   const value = {
     holderName,
     bankName,
-    accountNumber: hasNumber ? accountNumber : '',
-    ifsc: hasNumber ? ifsc : '',
-    accountType,
+    accountNumber: hasBank ? accountNumber : '',
+    ifsc: hasBank ? ifsc : '',
+    accountType: accountType || 'savings',
     upiId,
   };
   return { ok: Object.keys(errors).length === 0, errors, value };

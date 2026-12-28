@@ -140,3 +140,23 @@ test('no password, PIN, OTP or card field is ever read from an account form', ()
   const r = B.validateBankAccount({ ...good, upiPin: '1234', password: 'secret', otp: '999999', cardNumber: '4111' });
   assert.deepEqual(Object.keys(r.value).sort(), ['accountNumber', 'accountType', 'bankName', 'holderName', 'ifsc', 'upiId']);
 });
+
+test('UPI-only account does not require bank name, holder name or account type', () => {
+  const r = B.validateBankAccount({ holderName: '', bankName: '', accountNumber: '', accountNumberConfirm: '', ifsc: '', accountType: '', upiId: 'sid@okaxis' });
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.value.upiId, 'sid@okaxis');
+  assert.equal(r.value.accountNumber, '');
+});
+
+test('bank-transfer-only account is valid without a UPI ID', () => {
+  const r = B.validateBankAccount({ ...good, upiId: '' });
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+  assert.equal(r.value.upiId, '');
+});
+
+test('bank transfer requires a valid account number, IFSC, holder and bank name', () => {
+  const r = B.validateBankAccount({ ...good, upiId: '' , holderName: '', bankName: '' });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.holderName);
+  assert.ok(r.errors.bankName);
+});

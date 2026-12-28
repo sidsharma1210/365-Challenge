@@ -187,6 +187,24 @@ function accountDetailsHtml(a) {
     </dl>`;
 }
 
+/** Bank-transfer details are shown separately from UPI; no app prefill is assumed. */
+function bankTransferDetailsHtml(accounts) {
+  const bankAccounts = accounts.filter((a) => a.accountNumber && a.ifsc);
+  if (!bankAccounts.length) return '';
+  const copy = (value, label) => `<button class="btn ghost small" type="button" data-copy-value="${escapeHtml(value)}" data-label="${label}">Copy</button>`;
+  return `<section class="card settings-card" aria-label="Bank transfer details">
+    <h3>Bank transfer</h3>
+    <p class="muted small">Use these details in your banking app. Automatic bank-app prefill is not available here.</p>
+    ${bankAccounts.map((a) => `<dl class="details">
+      <dt>Bank</dt><dd>${escapeHtml(a.bankName)}</dd>
+      <dt>Account holder</dt><dd>${escapeHtml(a.holderName)}</dd>
+      <dt>Account number</dt><dd><span class="mono">${maskAccountNumber(a.accountNumber)}</span> ${copy(a.accountNumber, 'Account number copied')}</dd>
+      <dt>IFSC</dt><dd><span class="mono">${escapeHtml(a.ifsc)}</span> ${copy(a.ifsc, 'IFSC copied')}</dd>
+      <dt>Account type</dt><dd>${a.accountType === 'current' ? 'Current' : 'Savings'}</dd>
+    </dl>`).join('')}
+  </section>`;
+}
+
 /** Buttons that open each UPI app with the payment details filled in. */
 function appButtonsHtml(payment) {
   const params = {
@@ -240,6 +258,7 @@ function renderDialogFor(day, error = '', selectedAccountId = null) {
         </select>
       </label>
       ${chosen ? accountDetailsHtml(chosen) : ''}
+      ${bankTransferDetailsHtml(accounts)}
       ${chosen && !canReceiveUpi(chosen)
         ? '<p class="error" role="alert">This account has no UPI ID. Add one in Settings, or choose another account.</p>'
         : ''}

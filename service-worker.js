@@ -14,7 +14,7 @@
  * The scripts/check_project.py script and the tests check that APP_SHELL matches the files.
  */
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE_NAME = `365-challenge-${VERSION}`;
 
 // Every file the app needs to run. Paths are relative to this file's folder.

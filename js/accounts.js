@@ -211,8 +211,8 @@ function accountCard(a) {
     <article class="account-card ${a.isDefault ? 'is-default' : ''}">
       <header class="account-head">
         <div>
-          <strong>${escapeHtml(a.bankName)}</strong>
-          <div class="muted small">${escapeHtml(a.holderName)} · ${a.accountType === 'current' ? 'Current' : 'Savings'}</div>
+          <strong>${escapeHtml(a.bankName || (upiOk ? 'UPI account' : 'Bank account'))}</strong>
+          <div class="muted small">${escapeHtml(a.holderName || 'Name not added')}${a.accountNumber ? ` · ${a.accountType === 'current' ? 'Current' : 'Savings'}` : ''}</div>
         </div>
         ${a.isDefault ? '<span class="chip">Default</span>' : ''}
       </header>

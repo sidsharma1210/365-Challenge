@@ -305,18 +305,18 @@
               <h2>Bank accounts</h2>
               <span class="muted small" id="account-count"></span>
             </div>
-            <p class="muted small">Accounts where you receive your savings. Stored only on this device. We never ask for UPI PINs, banking passwords or OTPs.</p>
+            <p class="muted small">Save a UPI ID on its own, bank transfer details on their own, or both. Stored only on this device. We never ask for UPI PINs, banking passwords or OTPs.</p>
             <div class="account-list" id="account-list"></div>
-            <p class="empty" id="account-empty" hidden>Add the account you save into. Payments use your default account.</p>
+            <p class="empty" id="account-empty" hidden>Add a UPI ID, bank transfer details, or both. UPI payments use an account with a UPI ID.</p>
 
             <form id="account-form" class="form-grid" novalidate>
               <h3 id="account-form-title">Add a bank account</h3>
               <input type="hidden" id="acc-id">
-              <label>Account holder name
+              <label>Account holder name <span class="muted small">(required for bank transfer)</span>
                 <input type="text" id="acc-holder-name" autocomplete="name" maxlength="60" aria-describedby="err-holder-name">
                 <span class="field-error" data-err="holderName" id="err-holder-name" role="alert"></span>
               </label>
-              <label>Bank name
+              <label>Bank name <span class="muted small">(required for bank transfer)</span>
                 <input type="text" id="acc-bank-name" autocomplete="organization" maxlength="60" placeholder="for example HDFC Bank" aria-describedby="err-bank-name">
                 <span class="field-error" data-err="bankName" id="err-bank-name" role="alert"></span>
               </label>
@@ -332,7 +332,7 @@
                 <input type="text" id="acc-ifsc" autocomplete="off" maxlength="11" placeholder="HDFC0001234" aria-describedby="err-ifsc">
                 <span class="field-error" data-err="ifsc" id="err-ifsc" role="alert"></span>
               </label>
-              <label>Account type
+              <label>Account type <span class="muted small">(required for bank transfer)</span>
                 <select id="acc-account-type" aria-describedby="err-account-type">
                   <option value="savings">Savings</option>
                   <option value="current">Current</option>
