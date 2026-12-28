@@ -305,13 +305,16 @@
               <h2>Bank accounts</h2>
               <span class="muted small" id="account-count"></span>
             </div>
-            <p class="muted small">Save a UPI ID on its own, bank transfer details on their own, or both. Stored only on this device. We never ask for UPI PINs, banking passwords or OTPs.</p>
+            <p class="muted small">Add bank transfer details and UPI details separately. You only need to fill in the payment method you want to use. Stored only on this device.</p>
             <div class="account-list" id="account-list"></div>
             <p class="empty" id="account-empty" hidden>Add a UPI ID, bank transfer details, or both. UPI payments use an account with a UPI ID.</p>
 
             <form id="account-form" class="form-grid" novalidate>
-              <h3 id="account-form-title">Add a bank account</h3>
+              <h3 id="account-form-title">Add payment details</h3>
               <input type="hidden" id="acc-id">
+              <fieldset class="payment-section">
+                <legend>Bank transfer details</legend>
+                <p class="muted small">Fill this section only if you want to receive bank transfers.</p>
               <label>Account holder name <span class="muted small">(required for bank transfer)</span>
                 <input type="text" id="acc-holder-name" autocomplete="name" maxlength="60" aria-describedby="err-holder-name">
                 <span class="field-error" data-err="holderName" id="err-holder-name" role="alert"></span>
@@ -339,13 +342,19 @@
                 </select>
                 <span class="field-error" data-err="accountType" id="err-account-type" role="alert"></span>
               </label>
-              <label>UPI ID <span class="muted small">(needed for UPI apps)</span>
+              </fieldset>
+              <fieldset class="payment-section">
+                <legend>UPI details</legend>
+                <p class="muted small">Fill this section only if you want to receive UPI payments.</p>
+              <label>UPI ID
                 <input type="text" id="acc-upi-id" autocomplete="off" placeholder="yourname@okaxis" maxlength="256" aria-describedby="err-upi-id">
                 <span class="field-error" data-err="upiId" id="err-upi-id" role="alert"></span>
               </label>
+              </fieldset>
               <p class="error" id="acc-form-error" role="alert"></p>
               <div class="button-row">
-                <button class="btn" id="acc-save" type="submit">Save account</button>
+                <button class="btn" id="acc-save-bank" type="submit" data-method="bank">Save bank details</button>
+                <button class="btn" id="acc-save-upi" type="submit" data-method="upi">Save UPI details</button>
                 <button class="btn ghost" id="acc-cancel" type="button" hidden>Cancel edit</button>
               </div>
             </form>

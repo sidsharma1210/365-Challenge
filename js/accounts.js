@@ -103,7 +103,8 @@ function resetForm() {
   $('#account-form').reset();
   $('#acc-id').value = '';
   $('#account-form-title').textContent = 'Add a bank account';
-  $('#acc-save').textContent = 'Save account';
+  $('#acc-save-bank').textContent = 'Save bank details';
+  $('#acc-save-upi').textContent = 'Save UPI details';
   $('#acc-cancel').hidden = true;
   $('#acc-account-type').value = 'savings';
   showErrors({});
@@ -122,8 +123,9 @@ function startEdit(id) {
   $('#acc-ifsc').value = a.ifsc;
   $('#acc-account-type').value = a.accountType;
   $('#acc-upi-id').value = a.upiId;
-  $('#account-form-title').textContent = 'Edit bank account';
-  $('#acc-save').textContent = 'Save changes';
+  $('#account-form-title').textContent = 'Edit payment details';
+  $('#acc-save-bank').textContent = 'Update bank details';
+  $('#acc-save-upi').textContent = 'Update UPI details';
   $('#acc-cancel').hidden = false;
   $('#account-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('#acc-holder-name').focus();
@@ -132,7 +134,17 @@ function startEdit(id) {
 async function saveAccount(e) {
   e.preventDefault();
   const editingId = $('#acc-id').value || null;
-  const check = validateBankAccount(readForm(), { existing: accounts, editingId });
+  const previous = editingId ? getAccount(editingId) : null;
+  const raw = readForm();
+  // Each button saves only its own payment method. Keep the other saved method unchanged when editing.
+  const method = e.submitter?.dataset.method || (raw.upiId && !raw.accountNumber ? 'upi' : 'bank');
+  const input = method === 'upi'
+    ? { holderName: previous?.holderName || '', bankName: previous?.bankName || '', accountNumber: previous?.accountNumber || '', accountNumberConfirm: previous?.accountNumber || '', ifsc: previous?.ifsc || '', accountType: previous?.accountType || 'savings', upiId: raw.upiId }
+    : { ...raw, upiId: previous?.upiId || '' };
+  const check = validateBankAccount(input, { existing: accounts, editingId });
+  if (method === 'bank' && !raw.accountNumber.trim()) check.errors.accountNumber = 'Enter your bank account number to save bank details.';
+  if (method === 'upi' && !raw.upiId.trim()) check.errors.upiId = 'Enter your UPI ID to save UPI details.';
+  check.ok = Object.keys(check.errors).length === 0;
   showErrors(check.errors);
   if (!check.ok) {
     $('#acc-form-error').textContent = 'Please fix the highlighted fields.';
@@ -140,7 +152,6 @@ async function saveAccount(e) {
   }
   $('#acc-form-error').textContent = '';
   const now = new Date().toISOString();
-  const previous = editingId ? getAccount(editingId) : null;
   const record = {
     id: editingId || newId(),
     ...check.value,

@@ -42,12 +42,15 @@ function setValue(sel, value) {
   el.dispatchEvent(new window.Event('change', { bubbles: true }));
 }
 
-function submit(sel) {
+function submit(sel, submitterSel = null) {
   const form = $(sel);
   assert.ok(form, `${sel} exists`);
-  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  const event = new window.Event('submit', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'submitter', {
+    value: submitterSel ? $(submitterSel) : null,
+  });
+  form.dispatchEvent(event);
 }
-
 function click(el) {
   el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
 }
@@ -126,13 +129,13 @@ test('a bank account is validated, saved with a masked number, and can be made t
   setValue('#acc-account-number-confirm', '50100123456780');
   setValue('#acc-ifsc', 'HDFC0001234');
   setValue('#acc-upi-id', 'sid@okhdfcbank');
-  submit('#account-form');
+  submit('#account-form', '#acc-save-bank');
   await waitFor(() => /do not match/.test($('[data-err="accountNumberConfirm"]').textContent), 'mismatch message');
   assert.equal($$('.account-card').length, 0);
 
   // Correct details save.
   setValue('#acc-account-number-confirm', '50100123456789');
-  submit('#account-form');
+  submit('#account-form', '#acc-save-bank');
   await waitFor(() => $$('.account-card').length === 1, 'account card');
   const card = $('.account-card');
   assert.match(card.textContent, /••••••6789/, 'account number is masked');
@@ -141,20 +144,38 @@ test('a bank account is validated, saved with a masked number, and can be made t
   assert.ok($('[data-act="copy"][data-label="IFSC copied"]'), 'IFSC has a copy button');
   assert.ok($('[data-act="copy"][data-label="Account number copied"]'), 'account number has a copy button');
 
-  // A second account (UPI only), then make it the default.
+   // Add a second bank account, then save its UPI details separately.
   setValue('#acc-holder-name', 'Sid Sharma');
   setValue('#acc-bank-name', 'State Bank of India');
-  setValue('#acc-account-number', '');
-  setValue('#acc-account-number-confirm', '');
-  setValue('#acc-ifsc', '');
-  setValue('#acc-upi-id', 'sid.sbi@sbi');
-  submit('#account-form');
-  await waitFor(() => $$('.account-card').length === 2, 'second account');
+  setValue('#acc-account-number', '123456789012');
+  setValue('#acc-account-number-confirm', '123456789012');
+  setValue('#acc-ifsc', 'SBIN0001234');
+  setValue('#acc-upi-id', '');
+  submit('#account-form', '#acc-save-bank');
+
+  await waitFor(() => $$('.account-card').length === 2, 'second bank account');
+
   const sbi = $$('.account-card').find((c) => c.textContent.includes('State Bank of India'));
-  click(sbi.querySelector('[data-act="default"]'));
+  assert.ok(sbi, 'SBI account exists');
+
+  click(sbi.querySelector('[data-act="edit"]'));
+
+  await waitFor(() => $('#acc-bank-name').value === 'State Bank of India', 'SBI account loaded for editing');
+
+  setValue('#acc-upi-id', 'sid.sbi@sbi');
+  submit('#account-form', '#acc-save-upi');
+
+  await waitFor(() => {
+    const card = $$('.account-card').find((c) => c.textContent.includes('State Bank of India'));
+    return card && card.textContent.includes('sid.sbi@sbi');
+  }, 'UPI details saved');
+
+  const updatedSbi = $$('.account-card').find((c) => c.textContent.includes('State Bank of India'));
+  click(updatedSbi.querySelector('[data-act="default"]'));
+
   await waitFor(() => $$('.account-card')[0].textContent.includes('State Bank of India'), 'default moved');
   assert.match($$('.account-card')[0].textContent, /Default/);
-});
+  });
 
 test('completing a day updates the dashboard and shows it in recent transactions', async () => {
   window.location.hash = '#pending';
